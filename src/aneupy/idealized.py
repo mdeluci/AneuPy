@@ -370,12 +370,23 @@ class IdealizedParameters:
         normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
         return point + distance * normal
 
-    def distance_to_vessel_surface(self, points, iterations=30):
-        """Return the exact distance from points to the analytic vessel surface, in mm.
+    def closest_on_vessel_surface(self, points, iterations=30):
+        """Return the closest points of the analytic vessel surface and the outward normals there.
 
-        The closest surface point is found by Gauss-Newton iterations on the axial position and
-        the angle, starting from the point's own axial position. It is used to verify the
-        thickness of wall layers on the built CAD surfaces.
+        The closest point is found by Gauss-Newton iterations on the axial position and the
+        angle, starting from the point's own axial position.
+
+        Parameters
+        ----------
+        points : array_like, shape (n, 3)
+            Points near the vessel surface, in mm.
+        iterations : int, optional
+            Number of Gauss-Newton iterations.
+
+        Returns
+        -------
+        tuple of numpy.ndarray
+            Closest surface points ``(n, 3)``, unit outward normals ``(n, 3)`` and distances ``(n,)``.
         """
         points = np.asarray(points, dtype=float)
         axial = np.clip(points[:, 2].copy(), 0.0, self.length)
@@ -390,8 +401,17 @@ class IdealizedParameters:
             step = np.linalg.solve(normal_matrix + 1.0e-12 * np.eye(2), gradient[..., None])[..., 0]
             axial = np.clip(axial - step[:, 0], 0.0, self.length)
             angle = angle - step[:, 1]
-        surface = self._surface_point(axial, angle)[0]
-        return np.linalg.norm(points - surface, axis=1)
+        surface, along, around = self._surface_point(axial, angle)
+        normal = np.cross(around, along)
+        normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+        return surface, normal, np.linalg.norm(points - surface, axis=1)
+
+    def distance_to_vessel_surface(self, points, iterations=30):
+        """Return the exact distance from points to the analytic vessel surface, in mm.
+
+        It is used to verify the thickness of wall layers on the built CAD surfaces and meshes.
+        """
+        return self.closest_on_vessel_surface(points, iterations)[2]
 
     def to_dict(self):
         """Return the input parameters and derived descriptors as a dictionary."""

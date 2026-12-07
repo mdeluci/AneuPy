@@ -259,6 +259,18 @@ def test_crossing_boundaries_of_the_former_manual_example_are_rejected(geometry)
         domain.add_solid_from_cut("wall", ["outer_solid", "lumen_solid"])
 
 
+def test_five_section_listing_of_version_1_1_is_rejected(geometry):
+    # Listing 1 of the first submission: the loft through these five circles dips to a radius of
+    # about 0.8 mm between the sections of radius 5 and 7 mm. Version 1.2 must stop with an error.
+    domain = geometry.Domain()
+    sections = {"a1": (0., 5.), "a2": (30., 7.), "a3": (50., 12.5), "a4": (70., 7.), "a5": (100., 5.)}
+    for name, (axial, radius) in sections.items():
+        domain.add_section(name=name, origin=[0., 0., axial])
+        domain.sections[name].add_circle(radius=radius)
+    with pytest.raises(GeometryError):
+        domain.add_shell(name="outer_shell", sections=list(sections))
+
+
 def test_manual_sections_out_of_order_are_rejected(geometry):
     domain = geometry.Domain()
     for name, axial in (("a", 0.0), ("b", 50.0), ("c", 20.0), ("d", 70.0)):

@@ -360,8 +360,14 @@ def build_idealized_model(domain, parameters, surface_tolerance=0.02, **shell_op
 
     thicknesses = (parameters.wall_thickness_intima, parameters.wall_thickness_media,
                    parameters.wall_thickness_adventitia)
+    inner = list(names)
     names.extend(add_offset_layers(domain, vessel, list(zip(WALL_LAYERS, thicknesses)), rings=rings,
                                    distance_to_inner=parameters.distance_to_vessel_surface))
+    if hasattr(domain, "model"):
+        # Read by aneupy.mesh: the wall is meshed in structured layers along the vessel surface normals.
+        domain.model = {"type": "idealized", "parameters": parameters.to_dict(), "inner_solids": inner,
+                         "wall_layers": [{"name": name, "thickness_mm": float(thickness)}
+                                         for name, thickness in zip(WALL_LAYERS, thicknesses)]}
     return names
 
 
@@ -510,13 +516,14 @@ def export_solids(domain, names, directory, formats=DEFAULT_FORMATS):
     Notes
     -----
     The directory also receives ``solids.json``, which lists the solid names in order (the
-    fluid domain first) and the measured diagnostics of the domain. ``examples/mesh_gmsh.py``
-    reads it.
+    fluid domain first), the measured diagnostics of the domain and, for idealized models, the
+    parameters and wall layers. :mod:`aneupy.mesh` reads it.
     """
     if not os.path.isdir(directory):
         os.makedirs(directory)
     manifest = {"solids": list(names), "formats": [str(item).lower() for item in formats],
-                "units": "mm", "diagnostics": getattr(domain, "diagnostics", {})}
+                "units": "mm", "diagnostics": getattr(domain, "diagnostics", {}),
+                "model": getattr(domain, "model", {"type": "general"})}
     with open(os.path.join(directory, "solids.json"), "w") as handle:
         json.dump(manifest, handle, indent=2, sort_keys=True)
     written = []

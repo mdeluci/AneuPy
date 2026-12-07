@@ -72,6 +72,9 @@ class Domain:
         self.info = {}
         #: Measured quality of each built solid (surface deviation, gaps, thicknesses), by name.
         self.diagnostics = {}
+        #: Description of the model for meshing: ``{"type": "general"}`` or, for idealized models, the
+        #: parameters, the inner solids and the wall layers.
+        self.model = {"type": "general"}
         salome.salome_init()
         self.study = salome.myStudy
         self.geompy = geomBuilder.New()
@@ -445,7 +448,8 @@ class Domain:
         self.study.SaveAs(stem + ".hdf", False, False)
         self._get_cad_info()
         with open(stem + ".cad", "w") as output_file:
-            json.dump(dict(self.info, diagnostics=self.diagnostics), output_file, indent=2, sort_keys=True)
+            json.dump(dict(self.info, diagnostics=self.diagnostics, model=self.model), output_file, indent=2,
+                      sort_keys=True, default=str)
 
     def _in_metres(self, solid):
         """Return a copy of the solid scaled from millimetres to metres."""

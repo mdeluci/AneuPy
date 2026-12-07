@@ -6,6 +6,8 @@ mechanics: the wall of an aneurysm is strongly nonlinear, and the material value
 illustrative. For a healthy (cylindrical) model the result is compared with the exact
 solution of a pressurized layered cylinder in plane strain (Lamé).
 
+The mesh must be tetrahedral (``--wall-elements tetra`` for idealized models).
+
 Setup: the fluid domain is removed, the pressure acts on the lumen surface (the interface
 between ``aneurysm_fluid`` and the first solid), the two wall ends slide in their planes
 (zero axial displacement, generalized plane strain), and rigid motions in the end planes are
@@ -85,6 +87,8 @@ def main(argv=None):
     """Solve and return a summary."""
     arguments = parse_arguments(argv)
     data = np.load(arguments.mesh)
+    if "prisms" in data.files:
+        sys.exit("This example needs a tetrahedral wall: mesh with --wall-elements tetra")
     mesh, regions, names, renumber, fluid = solid_mesh(data)
     groups = [str(name) for name in data["group_names"]]
     lumen_group = [group for group in groups if group.startswith(names[fluid] + "__")]

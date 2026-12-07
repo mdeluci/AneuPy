@@ -276,10 +276,29 @@ conformal only after the solids are fragmented in the mesher, which `examples/me
 
 ## Meshing and simulation
 
-`examples/mesh_gmsh.py` turns an exported model into a conformal tetrahedral mesh with Gmsh (`pip install gmsh`;
-SALOME is not needed for this step). The solids are fragmented together, so adjacent regions share the nodes and
-triangles of their interface, and the script checks this for every interface. Every solid becomes a named
-physical volume, and every boundary a named physical surface:
+`aneupy.mesh` turns an exported model into a conformal mesh with Gmsh (`pip install gmsh`; SALOME is not needed
+for this step), with a prescribed number of elements across the thickness of every wall layer:
+
+```bash
+./run_in_salome.sh idealized_automatic.py params_idealized_thrombus.json   # CAD files and solids.json
+python -m aneupy mesh output/idealized_automatic --size 1.0 --wall-size 0.5 --elements-per-layer 3
+```
+
+or, from Python, `aneupy.mesh.mesh_model("output/idealized_automatic", size=1.0, wall_size=0.5)`.
+
+**Idealized models.** The fluid domain and the thrombus are meshed with tetrahedra; they are fragmented together,
+so they share the triangles of the lumen surface. The wall is then built from the triangles of the vessel
+surface: each node moves along the normal of the analytic vessel surface in steps of `thickness /
+elements_per_layer`, and each triangle becomes a column of prisms. Every layer therefore has exactly
+`elements_per_layer` elements across its thickness (3 by default) everywhere, the layer boundaries are the
+normal offsets of the CAD model, and the wall shares its inner triangles with the fluid domain and the thrombus.
+`--wall-elements tetra` splits each prism into three tetrahedra, conformally, for solvers that need them.
+
+**Other models** (image-derived, or built by hand) are meshed with tetrahedra. The element size in each solid
+layer is set to its smallest thickness divided by `--elements-per-layer`, and the layer is meshed again with a
+smaller size until the estimated number of elements across it (thickness / median edge length) reaches that value.
+
+Every solid becomes a named physical volume, and every boundary a named physical surface:
 
 | Physical group | Meaning |
 | --- | --- |
@@ -289,25 +308,22 @@ physical volume, and every boundary a named physical surface:
 | `<a>__<b>` | Interface between solids `a` and `b`, for example `aneurysm_fluid__intima_solid` (lumen surface) |
 | `outer_wall` | Outer surface of the adventitia |
 
-```bash
-./run_in_salome.sh idealized_automatic.py params_idealized_thrombus.json
-python mesh_gmsh.py output/idealized_automatic --size 1.0 --wall-size 0.5
-```
-
-The element size must be set explicitly: Gmsh's default size, derived from the size of the model, is far
-larger than the layers (0.3 to 0.7 mm) and fails on most solids. Settings used in the article:
+Settings used in the article:
 
 | Setting | Value |
 | --- | --- |
-| `--size` (largest element) | 1.0 to 1.5 mm |
-| `--wall-size` (on the surfaces of the solid layers, graded to `--size` over 4 elements) | 0.5 mm |
+| `--size` (largest element, fluid and thrombus) | 1.0 to 1.5 mm |
+| `--wall-size` (element size on the vessel surface, in-plane size of the wall elements) | 0.5 mm |
+| `--elements-per-layer` | 3 |
+| `--wall-elements` | `prism` (or `tetra`) |
 | `--curvature-points` (elements per 2 pi of curvature) | 24 |
-| Algorithms | Frontal-Delaunay (2D), Delaunay (3D), with optimization |
-| `--order` | 1, or 2 for quadratic tetrahedra |
+| Algorithms (fluid and thrombus) | Frontal-Delaunay (2D), Delaunay (3D), with optimization |
 
-The mesh is written as `mesh.msh` (Gmsh 4.1, readable by most solvers and by `meshio`) and as `mesh.npz`
-(nodes, tetrahedra with region ids, boundary triangles with group ids). `mesh_report.json` lists the settings,
-the number of elements and the element quality of each region.
+The mesh is written as `mesh.msh` (Gmsh 4.1, readable by most solvers and by `meshio`) and as `mesh.npz`.
+`mesh_report.json` lists the settings, the number and quality of the elements of each region, the elements across
+each layer, the distance of each layer boundary from its nominal offset, the chord error of the straight-sided
+elements on the curved surface (about `wall_size^2 / (8 R)`), the elements with non-positive volume, and the
+conformity of every interface (each interface triangle must be a face of one element on each side).
 
 `examples/solve_pressurized_wall.py` solves a pressurized, linear-elastic wall on that mesh with scikit-fem
 (`pip install scikit-fem`), using the named groups for the pressure (lumen surface) and the end conditions. It is
@@ -361,7 +377,7 @@ AneuPy/
 │   ├── idealized_automatic.py, idealized_manual.py, image_derived.py
 │   ├── aneupy_cli.py        Command-line interface
 │   ├── custom_pipeline.py   Asymmetry sweep with a user-defined wall
-│   ├── mesh_gmsh.py         Conformal mesh with named regions and boundaries (Gmsh)
+│   ├── mesh_gmsh.py         Same as python -m aneupy mesh
 │   ├── solve_pressurized_wall.py   Linear-elastic check of the mesh (scikit-fem)
 │   ├── listings/            The code listings of the article, run by the tests
 │   └── data/                Sample centerline and area files
@@ -382,9 +398,12 @@ pip install -e .[test,mesh] "cadquery-ocp<8"
 pytest
 ```
 
+The mesh tests check that each wall layer has the requested number of elements across it, that every interface
+is conformal, that no element is inverted, and that the prism split into tetrahedra is conformal.
+
 Tests run without SALOME: `tools/salome_shim` implements the GEOM operations used by AneuPy with OpenCASCADE.
-They cover the examples and the listings of the article as printed, the geometric checks, the meshing example
-(conformity of every interface) and the solver example (against the Lamé solution). The continuous integration
+They cover the examples and the listings of the article as printed, the geometric checks, the meshing
+(elements across each layer, conformity of every interface) and the solver example (against the Lamé solution). The continuous integration
 fails if any test fails or is skipped.
 
 The shim is a verification instrument. `tools/salome_checks.py` uses only AneuPy's API, so the same checks run

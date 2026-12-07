@@ -42,9 +42,14 @@ Revision made in response to the peer review of the AneuPy article.
 
 ### Added
 
-- `examples/mesh_gmsh.py`: conformal tetrahedral mesh with Gmsh, with one physical volume per solid, named
-  boundaries (`inlet`, `outlet`, `wall_end_1`, `wall_end_2`, interfaces `a__b`, `outer_wall`), stated mesh
-  settings, element quality and a check that every interface is conformal.
+- `aneupy.mesh` and `python -m aneupy mesh`: conformal meshes with Gmsh. In idealized models the wall is
+  extruded from the vessel surface along its normals, with exactly `elements_per_layer` elements (3 by default)
+  across every layer, as prisms or conformally split tetrahedra; the fluid domain and the thrombus are meshed with
+  tetrahedra that share the interface triangles. Other models are meshed with tetrahedra whose size in each layer
+  is refined until the layer has the requested number of elements across it. One physical volume per solid, named
+  boundaries (`inlet`, `outlet`, `wall_end_1`, `wall_end_2`, interfaces `a__b`, `outer_wall`), and a report of
+  settings, element quality, elements across each layer, layer thickness, chord error, inverted elements and
+  conformity of every interface. `examples/mesh_gmsh.py` calls it.
 - `examples/solve_pressurized_wall.py`: linear-elastic solve of a pressurized wall on that mesh with scikit-fem,
   verified against the Lamé solution of a layered cylinder.
 - `examples/listings/`: the listings of the article, run as printed by the tests.

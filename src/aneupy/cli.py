@@ -42,6 +42,16 @@ def build_parser():
         sub_parser.add_argument("--output-dir", default="aneupy_output", help="output directory")
         sub_parser.add_argument("--formats", nargs="+", default=list(DEFAULT_FORMATS),
                                 help="any of step, iges, brep, stl, vtk")
+
+    mesh = commands.add_parser("mesh", help="conformal mesh of an exported model (needs Gmsh, not SALOME)")
+    mesh.add_argument("model_dir", help="directory written by the idealized or image-derived command")
+    mesh.add_argument("--size", type=float, default=1.0, help="largest element size in mm (default 1.0)")
+    mesh.add_argument("--wall-size", type=float, default=None,
+                      help="element size on the vessel surface and in the wall, in mm (default: --size)")
+    mesh.add_argument("--elements-per-layer", type=int, default=3,
+                      help="elements across the thickness of each wall layer (default 3)")
+    mesh.add_argument("--wall-elements", default="prism", choices=("prism", "tetra"),
+                      help="element type of the structured wall of idealized models (default prism)")
     return parser
 
 
@@ -66,7 +76,14 @@ def _read_image_derived_config(path):
 
 
 def run(arguments):
-    """Build a model from parsed arguments and return the paths written."""
+    """Build or mesh a model from parsed arguments and return the paths written."""
+    if arguments.command == "mesh":
+        # Imported here because it is the only part of the package that needs Gmsh.
+        from .mesh import mesh_model
+
+        report = mesh_model(arguments.model_dir, size=arguments.size, wall_size=arguments.wall_size,
+                            elements_per_layer=arguments.elements_per_layer, wall_elements=arguments.wall_elements)
+        return report["files"]
     # Imported here because it is the only part of the package that needs SALOME.
     from .geometry import Domain
 

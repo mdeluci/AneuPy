@@ -187,10 +187,18 @@ def render_mesh(npz, path, title, zoom=1.0, window=(1800, 900), close_up=None):
     pv.OFF_SCREEN = True
     data = np.load(npz)
     names = [str(name) for name in data["region_names"]]
-    tets = data["tetrahedra"][:, :4]
-    cells = np.hstack([np.full((tets.shape[0], 1), 4), tets]).ravel()
-    grid = pv.UnstructuredGrid(cells, np.full(tets.shape[0], pv.CellType.TETRA), data["nodes"])
-    grid.cell_data["region"] = data["tetrahedron_region"]
+    blocks, types, regions = [], [], []
+    for key, width, kind in (("tetrahedra", 4, pv.CellType.TETRA), ("prisms", 6, pv.CellType.WEDGE)):
+        if key in data.files:
+            cells_of = data[key][:, :width]
+            if key == "prisms":
+                # VTK orders the first triangle of a wedge the other way round.
+                cells_of = cells_of[:, [0, 2, 1, 3, 5, 4]]
+            blocks.append(np.hstack([np.full((cells_of.shape[0], 1), width), cells_of]).ravel())
+            types.append(np.full(cells_of.shape[0], kind))
+            regions.append(data[key + "_region"])
+    grid = pv.UnstructuredGrid(np.concatenate(blocks), np.concatenate(types), data["nodes"])
+    grid.cell_data["region"] = np.concatenate(regions)
     plotter = pv.Plotter(off_screen=True, window_size=list(window))
     plotter.set_background("white")
     half = grid.clip(normal=(0.0, 1.0, 0.0), origin=(0.0, 0.0, 0.0), crinkle=True)
@@ -284,7 +292,7 @@ def main():
              ("manual", lambda: figure_manual(output, summary))]
     thrombus = IdealizedParameters.from_json(os.path.join(EXAMPLES, "params_idealized_thrombus.json"))
     thrombus_dir = os.path.join(output, "model_thrombus")
-    healthy = IdealizedParameters(length=10.0, radius_nondilated=5.0, radius_dilated=5.0)
+    healthy = IdealizedParameters(length=4.0, radius_nondilated=5.0, radius_dilated=5.0)
     healthy_dir = os.path.join(output, "model_healthy")
 
     def mesh_thrombus():
@@ -294,18 +302,23 @@ def main():
         start = thrombus.thrombus_extent()[0]
         edge_x = thrombus.wall_center_at([start])[0, 0] + thrombus.wall_radius_at([start])[0]
         render_mesh(os.path.join(thrombus_dir, "mesh.npz"), os.path.join(output, "check4b_mesh_closeup.png"),
-                    "Close-up: end of the thrombus and the three wall layers", zoom=9.0,
+                    "Close-up: end of the thrombus; 3 prisms across each wall layer", zoom=9.0,
                     close_up=(edge_x, 0.0, start))
+        neck = 0.5 * (thrombus.length - thrombus.aneurysm_length)
+        render_mesh(os.path.join(thrombus_dir, "mesh.npz"), os.path.join(output, "check4c_wall_layers.png"),
+                    "Wall in the neck: intima 0.5, media 0.3, adventitia 0.7 mm, 3 prisms each", zoom=40.0,
+                    close_up=(thrombus.radius_nondilated + 0.75, 0.0, 0.5 * neck))
 
     def solve_healthy():
-        summary["mesh_healthy"] = mesh_model(healthy, healthy_dir, "--size", "1.5", "--wall-size", "0.5",
-                                             "--order", "2")
+        summary["mesh_healthy"] = mesh_model(healthy, healthy_dir, "--size", "1.5", "--wall-size", "0.4",
+                                             "--wall-elements", "tetra")
         figure_solution(output, healthy_dir, summary)
 
     steps += [("mesh", mesh_thrombus), ("lame", solve_healthy)]
     if "--quick" not in sys.argv:
         coarse_dir = os.path.join(output, "model_thrombus_p2")
-        steps.append(("stress", lambda: (mesh_model(thrombus, coarse_dir, "--size", "2.5", "--wall-size", "0.6"),
+        steps.append(("stress", lambda: (mesh_model(thrombus, coarse_dir, "--size", "2.5", "--wall-size", "0.8",
+                                                    "--wall-elements", "tetra"),
                                          render_stress(coarse_dir, os.path.join(output, "check6_stress.png"),
                                                        summary))))
     only = [arg for arg in sys.argv[2:] if not arg.startswith("--")]
