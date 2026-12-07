@@ -16,8 +16,8 @@ def test_read_table_accepts_commas_and_spaces(tmp_path):
     assert table.tolist() == [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]
 
 
-@pytest.mark.parametrize("text, message", [("1,2,3\n", "expected 2 columns"), ("1,a\n", "non-numeric"), ("# x\n", "no data"),
-                                           ("1,2\n3,nan\n", "line 2: NaN")])
+@pytest.mark.parametrize("text, message", [("1,2,3\n", "expected 2 columns"), ("1,a\n", "non-numeric"),
+                                           ("# x\n", "no data"), ("1,2\n3,nan\n", "line 2: NaN")])
 def test_read_table_reports_problems(tmp_path, text, message):
     with pytest.raises(GeometryError, match=message):
         read_table(write(tmp_path, text), 2)

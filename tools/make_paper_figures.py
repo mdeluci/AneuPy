@@ -1,4 +1,4 @@
-"""Regenerate Figures 1, 3 and 4 of the article and the values of its smoothing table.
+"""Regenerate Figures 1, 3 and 4 of the article. The smoothing table is computed by tools/smoothing_table.py.
 
 Geometry comes from AneuPy itself. Without SALOME, the script uses tools/salome_shim, which
 reproduces GEOM's operations with OpenCASCADE. Requires pyvista and matplotlib.
@@ -24,8 +24,13 @@ import pyvista as pv  # noqa: E402
 from OCP.BRepMesh import BRepMesh_IncrementalMesh  # noqa: E402
 from OCP.StlAPI import StlAPI_Writer  # noqa: E402
 
-from aneupy import (IdealizedParameters, build_idealized_model, build_image_derived_model,  # noqa: E402
-                    load_area_profile, prepare_image_derived_stations)
+from aneupy import (  # noqa: E402
+    IdealizedParameters,
+    build_idealized_model,
+    build_image_derived_model,
+    load_area_profile,
+    prepare_image_derived_stations,
+)
 from aneupy.centerline import Centerline  # noqa: E402
 from aneupy.geometry import Domain  # noqa: E402
 from aneupy.profiles import read_table  # noqa: E402
@@ -35,7 +40,8 @@ plt.rcParams.update({"font.family": "serif", "font.serif": ["cmr10"], "mathtext.
                      "axes.formatter.use_mathtext": True, "axes.unicode_minus": False, "font.size": 8,
                      "axes.linewidth": 0.6, "xtick.major.width": 0.5, "ytick.major.width": 0.5})
 
-COLORS = {"intima": "#a33a3a", "media": "#14578c", "adventitia": "#4a9a82", "lumen": "#d1cfb8", "line": "#26332f"}
+COLORS = {"intima": "#a33a3a", "media": "#14578c", "adventitia": "#4a9a82", "lumen": "#d1cfb8", "line": "#26332f",
+          "ilt": "#c98b3c"}
 DATA = os.path.join(ROOT, "examples", "data")
 CASES = {"1": ("centerline1.txt", "Wall_Area.txt", "Lumen_Area.txt", True),
          "2": ("centerline2.txt", "Wall_Area2.txt", "Lumen_Area2.txt", False)}
@@ -89,16 +95,19 @@ def show(axis, image):
 
 
 def cross_section(axis, parameters, title):
-    """Draw the midsection with its layers and the neck lumen."""
-    outer = parameters.radius_dilated
+    """Draw the midsection with its layers, the thrombus and the lumen, and the neck lumen."""
+    wall = parameters.radius_dilated
     center = (parameters.shift, 0.0)
-    layers = [(outer + parameters.wall_thickness_intima + parameters.wall_thickness_media
-               + parameters.wall_thickness_adventitia, COLORS["adventitia"]),
-              (outer + parameters.wall_thickness_intima + parameters.wall_thickness_media, COLORS["media"]),
-              (outer + parameters.wall_thickness_intima, COLORS["intima"]),
-              (outer - parameters.ilt_thickness, COLORS["lumen"])]
+    layers = [(wall + parameters.total_wall_thickness, COLORS["adventitia"]),
+              (wall + parameters.wall_thickness_intima + parameters.wall_thickness_media, COLORS["media"]),
+              (wall + parameters.wall_thickness_intima, COLORS["intima"]),
+              (wall, COLORS["ilt"] if parameters.has_thrombus else COLORS["lumen"])]
     for radius, color in layers:
         axis.add_patch(mpatches.Circle(center, radius, facecolor=color, edgecolor="none"))
+    if parameters.has_thrombus:
+        lumen_center = (parameters.shift + parameters.lumen_x_shift, parameters.lumen_y_shift)
+        axis.add_patch(mpatches.Circle(lumen_center, wall - parameters.ilt_thickness, facecolor=COLORS["lumen"],
+                                       edgecolor="none"))
     axis.add_patch(mpatches.Circle((0.0, 0.0), parameters.radius_nondilated, fill=False, linestyle=(0, (1, 1.5)),
                                    edgecolor="black", linewidth=0.7))
     limit = max(layers[0][0] + parameters.shift, parameters.radius_nondilated) * 1.03
@@ -109,25 +118,32 @@ def cross_section(axis, parameters, title):
     axis.text(0.5, -0.09, title, transform=axis.transAxes, ha="center", va="center", fontsize=8)
 
 
+BOUNDARIES = [("adventitia_solid_outer", "adventitia"), ("media_solid_outer", "media"),
+              ("intima_solid_outer", "intima"), ("vessel_surface", "ilt"), ("aneurysm_fluid", "lumen")]
+
+
 def build_idealized(parameters, work, tag):
-    """Build an idealized model and return its surfaces in axial order of the layers."""
+    """Build an idealized model and return its boundary surfaces from the outside inwards."""
     domain = Domain()
     build_idealized_model(domain, parameters)
-    names = ("aneurysm_fluid", "intima_outer", "media_outer", "adventitia_outer")
     boundaries = {}
-    for name in ("aneurysm_fluid", "aneurysm_intima_ILT_outer", "media_solid_outer", "adventitia_solid_outer"):
-        boundaries[name] = to_polydata(domain.solids[name].geom.shape, os.path.join(work, "{}_{}.stl".format(tag, name)))
-    del names
+    for name, _ in BOUNDARIES:
+        if name in domain.solids:
+            path = os.path.join(work, "{}_{}.stl".format(tag, name))
+            boundaries[name] = to_polydata(domain.solids[name].geom.shape, path)
     return boundaries
 
 
 def half_model(boundaries):
     """Return half of each boundary, closed on the plane y = 0, ready for rendering."""
     pieces = []
-    keys = [("adventitia_solid_outer", COLORS["adventitia"]), ("media_solid_outer", COLORS["media"]),
-            ("aneurysm_intima_ILT_outer", COLORS["intima"]), ("aneurysm_fluid", COLORS["lumen"])]
-    for key, color in keys:
-        pieces.append((boundaries[key].clip_closed_surface(normal=(0.0, 1.0, 0.0), origin=(0.0, 0.0, 0.0)), color))
+    for depth, (key, color) in enumerate(BOUNDARIES):
+        if key in boundaries:
+            # Each inner boundary is cut slightly closer to the camera, so that its cut face is drawn on top
+            # of the coplanar cut faces of the boundaries around it.
+            origin = (0.0, -0.03 * depth, 0.0)
+            pieces.append((boundaries[key].clip_closed_surface(normal=(0.0, 1.0, 0.0), origin=origin),
+                           COLORS[color]))
     return pieces
 
 
@@ -137,7 +153,8 @@ def figure_3(output, work):
         "A": IdealizedParameters(length=100.0, radius_nondilated=5.0, radius_dilated=5.0),
         "B": IdealizedParameters.from_descriptors(beta=1.0, gamma=0.625, chi=2.5, neck_diameter=10.0),
         "D": IdealizedParameters.from_descriptors(beta=0.25, gamma=0.625, chi=2.5, neck_diameter=10.0),
-        "E": IdealizedParameters.from_descriptors(beta=0.25, gamma=0.625, chi=2.5, neck_diameter=10.0, ilt_thickness=6.0),
+        "E": IdealizedParameters.from_descriptors(beta=0.25, gamma=0.625, chi=2.5, neck_diameter=10.0,
+                                                  ilt_thickness=6.0, lumen_x_shift=-3.0),
     }
     images = {}
     for key, parameters in models.items():
@@ -155,7 +172,8 @@ def figure_3(output, work):
     def label(parameters, healthy=False):
         if healthy:
             return r"($\beta={:.1f}$; $\chi={:.1f}$)".format(parameters.beta, parameters.chi)
-        return r"($\beta={:.2f}$; $\gamma={:.3f}$; $\chi={:.1f}$)".format(parameters.beta, parameters.gamma, parameters.chi)
+        return r"($\beta={:.2f}$; $\gamma={:.3f}$; $\chi={:.1f}$)".format(parameters.beta, parameters.gamma,
+                                                                         parameters.chi)
 
     figure = plt.figure(figsize=(6.5, 5.5))
 
@@ -174,12 +192,14 @@ def figure_3(output, work):
     cross_section(figure.add_axes([0.53, 0.555, 0.18, 0.15]), models["B"], "Midsection")
     legend = figure.add_axes([0.76, 0.555, 0.2, 0.15])
     legend.set_axis_off()
-    legend.legend(handles=[mpatches.Patch(color=COLORS["intima"], label="Intima/ILT"),
+    legend.legend(handles=[mpatches.Patch(color=COLORS["intima"], label="Intima"),
                            mpatches.Patch(color=COLORS["media"], label="Media"),
                            mpatches.Patch(color=COLORS["adventitia"], label="Adventitia"),
+                           mpatches.Patch(color=COLORS["ilt"], label="ILT"),
                            mpatches.Patch(color=COLORS["lumen"], label="Lumen")], loc="center", fontsize=8,
                   frameon=True, fancybox=False, edgecolor="black")
-    figure.text(0.165, 0.465, "C) Saccular aneurysm\n" + label(models["D"]), ha="center", va="center", fontsize=9, linespacing=1.1)
+    figure.text(0.165, 0.465, "C) Saccular aneurysm\n" + label(models["D"]), ha="center", va="center", fontsize=9,
+                linespacing=1.1)
     figure.text(0.50, 0.465, "D) Cut, no ILT", ha="center", va="center", fontsize=9)
     figure.text(0.835, 0.465, "E) Cut, with ILT", ha="center", va="center", fontsize=9)
     place([0.01, 0.20, 0.32, 0.23], images["Dfull"])
@@ -277,8 +297,8 @@ def figure_4(output, work):
         smooth, _, _, _ = prepare_case(key, 30.0, 30.0)
         for column in range(4):
             box_position = grid[row, column].get_position(figure)
-            figure.text(box_position.x0 - (0.07 if column == 0 else 0.0), box_position.y1 + 0.038, labels[key][column],
-                        fontsize=10, va="center")
+            figure.text(box_position.x0 - (0.07 if column == 0 else 0.0), box_position.y1 + 0.038,
+                        labels[key][column], fontsize=10, va="center")
             if titles[column]:
                 figure.text(0.5 * (box_position.x0 + box_position.x1), box_position.y1 + 0.012, titles[column],
                             ha="center", va="center", fontsize=8)
@@ -287,7 +307,8 @@ def figure_4(output, work):
         outer_smooth, _ = build_case(smooth, work, "ex{}smooth".format(key))
         for column, (mesh, name) in enumerate(((outer_raw, "raw"), (outer_smooth, "smooth"))):
             path = os.path.join(work, "fig4_{}_{}.png".format(key, name))
-            render([(mesh, COLORS["adventitia"])], path, position=(0.0, 500.0, 0.0), size=(900, 1300), zoom=1.1, specular=0.35)
+            render([(mesh, COLORS["adventitia"])], path, position=(0.0, 500.0, 0.0), size=(900, 1300), zoom=1.1,
+                   specular=0.35)
             show(figure.add_subplot(grid[row, column + 1]), trim(path))
         longitudinal_panel(figure.add_subplot(grid[row, 3]), smooth, "")
     figure.savefig(os.path.join(output, "fig4_image_derived.png"), dpi=400, facecolor="white")
@@ -305,7 +326,8 @@ def box(axis, x, y, text, color, width=0.17, height=0.075, code=False, fontsize=
 def arrow(axis, start, end):
     """Draw an arrow in axis coordinates."""
     axis.annotate("", xy=end, xytext=start, xycoords="axes fraction",
-                  arrowprops=dict(arrowstyle="-|>", color="black", linewidth=0.6, mutation_scale=7, shrinkA=0, shrinkB=0),
+                  arrowprops=dict(arrowstyle="-|>", color="black", linewidth=0.6, mutation_scale=7, shrinkA=0,
+                                  shrinkB=0),
                   zorder=2)
 
 
@@ -321,7 +343,8 @@ def figure_1(output, work):
     plotter.set_background("white")
     angles = np.linspace(0.0, 2.0 * np.pi, 121)
     for index in range(len(stations.centers)):
-        for radius, color, width in ((stations.wall_radius[index], "#128a4a", 3.0), (stations.lumen_radius[index], "#26332f", 2.5)):
+        for radius, color, width in ((stations.wall_radius[index], "#128a4a", 3.0),
+                                     (stations.lumen_radius[index], "#26332f", 2.5)):
             circle = (stations.centers[index] + radius * (np.cos(angles)[:, None] * stations.x_axes[index]
                                                           + np.sin(angles)[:, None] * stations.y_axes[index]))
             plotter.add_mesh(pv.lines_from_points(circle), color=color, line_width=width, render_lines_as_tubes=True)
@@ -362,9 +385,10 @@ def figure_1(output, work):
     box(axis, 0.075, 0.32, "Lumen area\nvs. position", input_color, width=0.14, height=0.13)
 
     header(0.285, "prepare_image_derived_stations()", 0.235)
-    box(axis, 0.285, 0.70, "Smoothing, arc length,\nrotation-minimizing frames", step_color, width=0.215, height=0.13, fontsize=6.6)
-    box(axis, 0.285, 0.51, "Equivalent radius, mapping\nto arc length, smoothing", step_color, width=0.215, height=0.13, fontsize=6.6)
-    box(axis, 0.285, 0.32, "Checks: nested radii,\n$\\kappa\\rho<1$, no crossing sections", step_color, width=0.215, height=0.13, fontsize=6.6)
+    step = dict(width=0.215, height=0.13, fontsize=6.6)
+    box(axis, 0.285, 0.70, "Smoothing, arc length,\nrotation-minimizing frames", step_color, **step)
+    box(axis, 0.285, 0.51, "Equivalent radius, mapping\nto arc length, smoothing", step_color, **step)
+    box(axis, 0.285, 0.32, "Checks: nested radii,\n$\\kappa\\rho<1$, no crossing sections", step_color, **step)
     arrow(axis, (0.145, 0.70), (0.177, 0.70))
     arrow(axis, (0.145, 0.51), (0.177, 0.51))
     arrow(axis, (0.145, 0.32), (0.177, 0.51))

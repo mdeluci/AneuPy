@@ -1,0 +1,13 @@
+{
+    "length": 100.0,
+    "radius_nondilated": 5.0,
+    "radius_dilated": 12.5,
+    "wall_thickness_intima": 0.5,
+    "wall_thickness_media": 0.3,
+    "wall_thickness_adventitia": 0.7,
+    "ilt_thickness": 6.0,
+    "lumen_x_shift": -3.0,
+    "x_shift": 7.5,
+    "y_shift": 0.0,
+    "sac_fraction": 0.4
+}

@@ -132,3 +132,19 @@ def test_example_data_are_admissible(data_dir, names, flip):
     assert result.diagnostics["max_curvature_times_radius"] < 0.8
     assert result.diagnostics["min_wall_lumen_thickness_mm"] > 1.0
     assert result.diagnostics["centerline_deviation_mm"] < 1.0
+
+
+def test_scale_factor_is_reported_and_arc_length_mode_uses_positions_as_they_are():
+    line = np.column_stack([np.zeros(11), np.zeros(11), np.linspace(0.0, 100.0, 11)])
+    wall = AreaProfile([0.0, 25.0, 50.0], np.pi * np.array([10.0, 12.0, 10.0]) ** 2)
+    lumen = AreaProfile([0.0, 25.0, 50.0], np.pi * np.array([8.0, 9.0, 8.0]) ** 2)
+    scaled = prepare_image_derived_stations(line, wall, lumen, centerline_cutoff=0.0, profile_cutoff=0.0)
+    assert scaled.diagnostics["profile_scale_factor_mm_per_unit"] == pytest.approx(2.0)
+    assert scaled.wall_radius[np.argmin(np.abs(scaled.arc_length - 50.0))] == pytest.approx(12.0, abs=0.05)
+    exact = prepare_image_derived_stations(line, wall, lumen, centerline_cutoff=0.0, profile_cutoff=0.0,
+                                           abscissa="arc_length")
+    assert exact.diagnostics["profile_scale_factor_mm_per_unit"] == 1.0
+    assert exact.wall_radius[np.argmin(np.abs(exact.arc_length - 25.0))] == pytest.approx(12.0, abs=0.05)
+    assert exact.wall_radius[-1] == pytest.approx(10.0, abs=0.05)
+    with pytest.raises(GeometryError, match="within the centerline"):
+        prepare_image_derived_stations(line, AreaProfile([0.0, 150.0], [300.0, 300.0]), lumen, abscissa="arc_length")

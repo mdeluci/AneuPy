@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aneupy"
-version = "1.1.0"
+version = "1.2.0"
 description = "Parametric, simulation-ready geometries of abdominal aortic aneurysms with SALOME"
 readme = "README.md"
 license = {file = "LICENSE.txt"}
@@ -26,6 +26,7 @@ dependencies = ["numpy", "scipy"]
 
 [project.optional-dependencies]
 test = ["pytest"]
+mesh = ["gmsh", "scikit-fem"]
 
 [project.urls]
 Repository = "https://github.com/mdeluci/AneuPy"
@@ -46,6 +47,7 @@ ignore = ["UP030", "UP031", "UP032", "B904", "D107", "D203", "D213", "D413"]
 "tests/*" = ["D"]
 "tools/*" = ["D", "N"]
 "examples/*" = ["D100"]
+"examples/listings/*" = ["D", "E402", "I001"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

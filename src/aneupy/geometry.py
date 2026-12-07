@@ -15,6 +15,8 @@ import json
 import math
 import os
 
+import numpy as np
+
 try:
     # Layout of recent SALOME versions.
     from salome.kernel import GEOM, salome
@@ -30,9 +32,12 @@ from .validation import (
     as_vector3,
     check_cut_volume,
     check_loft_volume,
+    check_offset_solid,
     check_sections_do_not_intersect,
+    check_surface_deviation,
     expected_loft_volume,
     require_positive,
+    station_deviation,
 )
 
 #: Size of one model unit in metres. Exports use it because SALOME treats model units as metres.
@@ -56,6 +61,8 @@ class Domain:
     ----------
     sections, shells, solids : dict
         Created entities by name.
+    diagnostics : dict
+        Measured quality of each solid, filled by the pipelines.
     """
 
     def __init__(self):
@@ -63,6 +70,8 @@ class Domain:
         self.shells = {}
         self.solids = {}
         self.info = {}
+        #: Measured quality of each built solid (surface deviation, gaps, thicknesses), by name.
+        self.diagnostics = {}
         salome.salome_init()
         self.study = salome.myStudy
         self.geompy = geomBuilder.New()
@@ -73,8 +82,15 @@ class Domain:
         self._require_new(name, self.sections, "section")
         self.sections[name] = Section(name, origin, x_axis=x_axis, y_axis=y_axis, folder=folder)
 
-    def add_shell(self, name, sections, **options):
+    def add_shell(self, name, sections, check_surface=True, surface_tolerance=0.05, surface_ratio=0.02, **options):
         """Add a :class:`Shell` through the named sections, in the given order.
+
+        The lofted surface is then sampled and compared with the radii interpolated between
+        the sections (see :func:`aneupy.validation.station_deviation`). A surface that leaves
+        them by more than a quarter of the radius, which happens when sections are too sparse
+        or uneven, is rejected. A deviation above both ``surface_tolerance`` and
+        ``surface_ratio`` times the radius gives a warning. The largest deviation is stored in
+        :attr:`diagnostics`.
 
         Parameters
         ----------
@@ -82,33 +98,302 @@ class Domain:
             Shell name.
         sections : sequence of str
             Names of existing sections.
+        check_surface : bool, optional
+            Compare the lofted surface with its sections.
+        surface_tolerance : float, optional
+            Deviation in mm admitted without a warning.
+        surface_ratio : float, optional
+            Deviation relative to the radius admitted without a warning.
         **options
             Options of :class:`Shell`.
         """
         self._require_new(name, self.shells, "shell")
-        self.shells[name] = Shell(name, [self._get(self.sections, section, "section") for section in sections],
-                                  **options)
+        shell = Shell(name, [self._get(self.sections, section, "section") for section in sections], **options)
+        if check_surface:
+            members = shell.sections
+            deviation, reference = station_deviation(
+                self._sample_face(shell.face), [section.origin for section in members],
+                [section.z_axis for section in members], [section.radius for section in members])
+            largest = check_surface_deviation(deviation, reference, name, surface_tolerance,
+                                              warn_ratio=surface_ratio)
+            self.diagnostics.setdefault(name, {})["max_deviation_from_sections_mm"] = largest
+        self.shells[name] = shell
+
+    def add_shell_through_rings(self, name, rings, precision=1.0e-5, caps=(True, True)):
+        """Add an open surface lofted through closed rings of points, such as offset curves.
+
+        Each ring becomes a closed interpolating B-spline curve, and the surface passes through
+        all of them. The first and last rings, where ``caps`` asks for a cap, must be planar;
+        their planar faces become the caps of the surface.
+
+        Parameters
+        ----------
+        name : str
+            Shell name.
+        rings : array_like, shape (n, m, 3)
+            ``n`` rings of ``m`` points each, in axial order, all starting on the same side.
+        precision : float, optional
+            3D precision of ``MakeThruSections``.
+        caps : tuple of bool, optional
+            Whether to build the cap of the first and of the last ring.
+        """
+        self._require_new(name, self.shells, "shell")
+        rings = np.asarray(rings, dtype=float)
+        if rings.ndim != 3 or rings.shape[0] < 2 or rings.shape[1] < 4 or rings.shape[2] != 3:
+            raise GeometryError("Shell '{}' needs at least two rings of at least four points".format(name))
+        curves = []
+        for ring in rings:
+            vertices = [self.geompy.MakeVertex(*point) for point in ring]
+            curves.append(self.geompy.MakeInterpol(vertices, True, False))
+        face = self.geompy.MakeThruSections(curves, False, precision, False)
+        faces = []
+        for wanted, curve in zip(caps, (curves[0], curves[-1])):
+            try:
+                faces.append(self.geompy.MakeFaceWires([curve], True) if wanted else None)
+            except Exception as error:  # noqa: BLE001 - GEOM raises plain exceptions
+                raise GeometryError("The end rings of '{}' are not planar ({})".format(name, error))
+        self.geompy.addToStudy(face, name)
+        self.shells[name] = RingShell(name, face, faces)
 
     def add_solid_from_shell(self, name, shell, folder=False):
         """Add a solid bounded by the named closed shell, and check its volume against its sections."""
         self._require_new(name, self.solids, "solid")
         source = self._get(self.shells, shell, "shell")
-        self.solids[name] = Solid(name, self.geompy.MakeSolid([source.geom]), folder=folder)
+        self.solids[name] = Solid(name, self.geompy.MakeSolid([source.geom]), folder=folder, lateral=[source.face],
+                                  caps=source.caps)
         check_loft_volume(self.solid_volume(name), source.expected_volume, name)
 
+    def add_solid_from_faces(self, name, shells, cap_sections=(), expected_volume=None, folder=False,
+                             sewing_precision=1.0e-4):
+        """Add a solid bounded by the surfaces of open shells and the discs of end sections.
+
+        Solids built from the same open shell share that surface exactly, so a fluid domain
+        and a thrombus, for example, meet without overlap or gap.
+
+        Parameters
+        ----------
+        name : str
+            Solid name.
+        shells : sequence of str
+            Names of open shells (built with ``closed=False``) that form the lateral surface.
+        cap_sections : sequence of str or "own", optional
+            Names of sections whose discs close the ends, or ``"own"`` for the first end face of
+            the first shell and the last end face of the last shell, for shells built with
+            :meth:`add_shell_through_rings`.
+        expected_volume : float, optional
+            Volume in cubic millimetres that the solid must have, within the tolerance of
+            :func:`aneupy.validation.check_loft_volume`.
+        folder : bool, optional
+            If true, group the entity in a folder of the study.
+        sewing_precision : float, optional
+            Sewing tolerance.
+        """
+        self._require_new(name, self.solids, "solid")
+        faces = [self._get(self.shells, shell, "shell").face for shell in shells]
+        if cap_sections == "own":
+            caps = [self._get(self.shells, shells[0], "shell").caps[0],
+                    self._get(self.shells, shells[-1], "shell").caps[1]]
+        else:
+            caps = [self._get(self.sections, section, "section").bases["face"] for section in cap_sections]
+        shell = self.geompy.MakeShell([self.geompy.MakeSewing(faces + caps, sewing_precision)])
+        self.solids[name] = Solid(name, self.geompy.MakeSolid([shell]), folder=folder, lateral=faces, caps=caps)
+        if expected_volume is not None:
+            check_loft_volume(self.solid_volume(name), expected_volume, name)
+
     def add_solid_from_cut(self, name, solids, folder=False):
-        """Add the Boolean difference ``solids[0] - solids[1]``, and check that material remains."""
+        """Add the Boolean difference ``solids[0] - solids[1]``.
+
+        The second solid must lie inside the first one. The cut is rejected if it leaves no
+        material, if it leaves more than one solid, or if it removes less than the volume of
+        the second solid, which happens when the two boundaries cross.
+        """
         self._require_new(name, self.solids, "solid")
         if len(solids) != 2:
             raise GeometryError("A cut needs exactly two solids, got {}".format(len(solids)))
         first = self._get(self.solids, solids[0], "solid").geom
         second = self._get(self.solids, solids[1], "solid").geom
-        self.solids[name] = Solid(name, self.geompy.MakeCut(first, second, checkSelfInte=True), folder=folder)
-        check_cut_volume(self.solid_volume(name), self.solid_volume(solids[0]), self.solid_volume(solids[1]), name)
+        result = self.geompy.MakeCut(first, second, checkSelfInte=True)
+        check_cut_volume(abs(self.geompy.BasicProperties(result)[2]), self.solid_volume(solids[0]),
+                         self.solid_volume(solids[1]), name, self.geompy.NumberOfSolids(result))
+        self.solids[name] = Solid(name, result, folder=folder)
+
+    def add_solid_from_offset(self, name, solid, distance, folder=False, sewing_precision=1.0e-4):
+        """Add the solid bounded by a normal offset of the lateral surface of another solid.
+
+        Every point of the lateral surface of ``solid`` moves by ``distance`` along its outward
+        normal; the two planar ends are closed again with planar caps. A layer of uniform
+        thickness is then the cut of this solid and ``solid``. The ends of ``solid`` must meet
+        its lateral surface at right angles, as in the straight necks of idealized models, so
+        that the offset boundaries stay in the end planes.
+
+        Parameters
+        ----------
+        name : str
+            Name of the new solid.
+        solid : str
+            Name of the solid whose lateral surface is offset.
+        distance : float
+            Offset distance in mm, positive outwards.
+        folder : bool, optional
+            If true, group the entity in a folder of the study.
+        sewing_precision : float, optional
+            Sewing tolerance of the caps.
+
+        Raises
+        ------
+        GeometryError
+            If the offset fails, its boundary is not two planar closed curves, or the distance
+            between the two surfaces differs from ``distance``.
+        """
+        self._require_new(name, self.solids, "solid")
+        distance = require_positive(distance, "offset distance of '{}'".format(name))
+        source = self._get(self.solids, solid, "solid")
+        if not source.caps or len(source.caps) != 2:
+            raise GeometryError("'{}' has no planar end caps to offset from".format(solid))
+        surface = self.lateral_surface(solid)
+        result = None
+        for signed in (distance, -distance):
+            offset = self.geompy.MakeOffset(surface, signed)
+            if offset is None:
+                raise GeometryError("The normal offset of '{}' by {} mm failed".format(solid, distance))
+            success, closed, opened = self.geompy.GetFreeBoundary(offset)[:3]
+            if not success or len(closed) != 2 or opened:
+                raise GeometryError("The offset of '{}' does not end in two closed curves; its ends must be "
+                                    "perpendicular to its surface".format(solid))
+            caps = []
+            for cap in source.caps:
+                wire = min(closed, key=lambda item, cap=cap: self.geompy.MinDistance(item, cap))
+                # The offset end curve surrounds the end disc at the offset distance, in its plane.
+                if self.geompy.MinDistance(wire, cap) > abs(signed) + sewing_precision:
+                    raise GeometryError("The offset of '{}' leaves the plane of its end; the ends must be "
+                                        "perpendicular to its surface".format(solid))
+                caps.append(self.geompy.MakeFaceFromSurface(cap, wire))
+            shell = self.geompy.MakeShell([self.geompy.MakeSewing([offset] + caps, sewing_precision)])
+            candidate = self.geompy.MakeSolid([shell])
+            if abs(self.geompy.BasicProperties(candidate)[2]) > abs(self.geompy.BasicProperties(source.geom)[2]):
+                result = (candidate, offset, caps)
+                break
+        if result is None:
+            raise GeometryError("The offset of '{}' does not enclose it".format(solid))
+        candidate, offset, caps = result
+        thickness = self._distances(self._sample_face(offset, 48, 8), surface)
+        check_offset_solid(volume=abs(self.geompy.BasicProperties(candidate)[2]),
+                           source_volume=self.solid_volume(solid),
+                           lateral_area=self.geompy.BasicProperties(surface)[1], distance=distance,
+                           thickness_range=(min(thickness), max(thickness)), name=name)
+        self.solids[name] = Solid(name, candidate, folder=folder, lateral=[offset], caps=caps)
+        self.diagnostics.setdefault(name, {})["offset_distance_range_mm"] = [min(thickness), max(thickness)]
+
+    def _distances(self, points, shape):
+        """Return the distance from each point to a shape."""
+        return [float(self.geompy.MinDistance(self.geompy.MakeVertex(*point), shape)) for point in points]
 
     def solid_volume(self, name):
         """Return the volume of a solid in cubic millimetres."""
         return abs(self.geompy.BasicProperties(self._get(self.solids, name, "solid").geom)[2])
+
+    def add_solid_between(self, name, outer, inner, folder=False, sewing_precision=1.0e-4):
+        """Add the layer between two nested solids, without a Boolean operation.
+
+        The layer is bounded by the lateral faces of both solids and by two planar rings
+        between their end caps, so it shares its inner surface exactly with ``inner`` and its
+        outer surface with ``outer``. Both solids need lateral faces and two caps in the same
+        order, as built by :meth:`add_solid_from_shell`, :meth:`add_solid_from_faces` and
+        :meth:`add_solid_from_offset`.
+
+        Raises
+        ------
+        GeometryError
+            If the layer is not one solid with the volume ``V(outer) - V(inner)``, which means
+            that the two surfaces cross.
+        """
+        self._require_new(name, self.solids, "solid")
+        first = self._get(self.solids, outer, "solid")
+        second = self._get(self.solids, inner, "solid")
+        if not (first.caps and second.caps and len(first.caps) == len(second.caps) == 2):
+            raise GeometryError("'{}' and '{}' need two end caps each".format(outer, inner))
+        rings = []
+        for outer_cap, inner_cap in zip(first.caps, second.caps):
+            wires = [self.geompy.SubShapeAll(cap, self.geompy.ShapeType["WIRE"])[0] for cap in (outer_cap, inner_cap)]
+            rings.append(self.geompy.MakeFaceWires(wires, True))
+        faces = list(first.lateral) + list(second.lateral) + rings
+        shell = self.geompy.MakeShell([self.geompy.MakeSewing(faces, sewing_precision)])
+        result = self.geompy.MakeSolid([shell])
+        check_cut_volume(abs(self.geompy.BasicProperties(result)[2]), self.solid_volume(outer),
+                         self.solid_volume(inner), name, self.geompy.NumberOfSolids(result))
+        self.solids[name] = Solid(name, result, folder=folder)
+
+    def lateral_faces(self, solid):
+        """Return the faces of the lateral surface of a solid.
+
+        For solids built from shells or offsets these are the faces they were built from. For
+        other solids, the face of largest area is returned.
+        """
+        entity = self._get(self.solids, solid, "solid")
+        if entity.lateral:
+            return list(entity.lateral)
+        faces = self.geompy.SubShapeAll(entity.geom, self.geompy.ShapeType["FACE"])
+        return [max(faces, key=lambda face: self.geompy.BasicProperties(face)[1])]
+
+    def lateral_surface(self, solid, sewing_precision=1.0e-4):
+        """Return the lateral surface of a solid as one face, or as a sewn shell of its faces."""
+        faces = self.lateral_faces(solid)
+        if len(faces) == 1:
+            return faces[0]
+        return self.geompy.MakeSewing(faces, sewing_precision)
+
+    def surface_gap(self, inner, outer, n_along=60, n_around=12):
+        """Return the local thickness between the lateral surfaces of two nested solids.
+
+        The smallest and largest distances in mm are measured from points sampled on ``inner``
+        to the surface of ``outer``.
+
+        This is the local thickness between two nested surfaces. Crossing surfaces are detected
+        by the checks of :meth:`add_solid_from_cut`.
+        """
+        distances = self._distances(self._sample_face(self.lateral_surface(inner), n_along, n_around),
+                                    self.lateral_surface(outer))
+        return min(distances), max(distances)
+
+    def _sample_face(self, surface, n_along=200, n_around=16):
+        """Return points of the faces of a surface (a face or a shell) on a uniform parameter grid.
+
+        ``n_along`` values are taken in the parameter that runs along the vessel (across the
+        sections) and ``n_around`` in the one that runs around it. The direction along the
+        vessel is the parameter that moves a point farther, which is found on each face.
+        """
+        points = []
+        for face in self.geompy.SubShapeAll(surface, self.geompy.ShapeType["FACE"]):
+            def point(u, v, face=face):
+                return np.array(self.geompy.PointCoordinates(self.geompy.MakeVertexOnSurface(face, u, v)))
+
+            # Around a closed section, the start and the end of the parameter meet; along the vessel they do not.
+            u_closed = np.linalg.norm(point(0.0, 0.5) - point(1.0, 0.5))
+            v_closed = np.linalg.norm(point(0.5, 0.0) - point(0.5, 1.0))
+            n_u, n_v = (n_around, n_along) if u_closed < v_closed else (n_along, n_around)
+            for i in range(n_u):
+                for j in range(n_v):
+                    points.append(point((i + 0.5) / n_u, (j + 0.5) / n_v).tolist())
+        return points
+
+    def sample_surface(self, solid, n_along=200, n_around=16):
+        """Return points of the lateral surface of a solid on a uniform parameter grid.
+
+        Parameters
+        ----------
+        solid : str
+            Solid name.
+        n_along, n_around : int, optional
+            Number of parameter values along the vessel, shared among the faces, and around it.
+
+        Returns
+        -------
+        list of list of float
+            Point coordinates in mm.
+        """
+        faces = self.lateral_faces(solid)
+        count = max(8, n_along // len(faces))
+        return [point for face in faces for point in self._sample_face(face, count, n_around)]
 
     def export_iges(self, solid, file):
         """Export a solid to IGES 5.3 with its physical size (SALOME writes metres)."""
@@ -160,7 +445,7 @@ class Domain:
         self.study.SaveAs(stem + ".hdf", False, False)
         self._get_cad_info()
         with open(stem + ".cad", "w") as output_file:
-            json.dump(self.info, output_file, indent=2, sort_keys=True)
+            json.dump(dict(self.info, diagnostics=self.diagnostics), output_file, indent=2, sort_keys=True)
 
     def _in_metres(self, solid):
         """Return a copy of the solid scaled from millimetres to metres."""
@@ -376,6 +661,8 @@ class Shell:
         else:
             self.face = self.geompy.MakeFilling(self.compound, min_degree, max_degree, tol_2d, tol_3d,
                                                 max_iterations, GEOM.FOM_Default, approximation)
+        #: Discs of the first and last sections, which close the ends of a closed shell.
+        self.caps = [self.sections[0].bases["face"], self.sections[-1].bases["face"]]
         if closed:
             caps = [self.sections[0].bases["shell"], self.sections[-1].bases["shell"]]
             self.geom = self.geompy.MakeShell([self.geompy.MakeSewing([self.face] + caps, sewing_precision)])
@@ -389,6 +676,25 @@ class Shell:
         _refresh_object_browser()
 
 
+class RingShell:
+    """An open surface lofted through rings of points, with planar caps at its ends.
+
+    Attributes
+    ----------
+    face : GEOM object
+        The lofted surface.
+    caps : list of GEOM object
+        Planar faces of the first and last rings.
+    """
+
+    def __init__(self, name, face, caps):
+        self.name = name
+        self.face = face
+        self.geom = face
+        self.caps = caps
+        self.sections = []
+
+
 class Solid:
     """A solid published in the SALOME study.
 
@@ -400,11 +706,15 @@ class Solid:
         The solid geometry.
     folder : bool, optional
         If true, group the entity in a folder of the study.
+    lateral, caps : list of GEOM object, optional
+        Faces of the lateral surface and planar end caps, when the solid was built from them.
     """
 
-    def __init__(self, name, solid, folder=False):
+    def __init__(self, name, solid, folder=False, lateral=None, caps=None):
         self.name = name
         self.geom = solid
+        self.lateral = list(lateral) if lateral else None
+        self.caps = list(caps) if caps else None
         self.study = salome.myStudy
         self.geompy = geomBuilder.New()
         self.folder = self.geompy.NewFolder("solid_" + name) if folder else None

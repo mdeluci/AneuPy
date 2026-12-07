@@ -9,32 +9,38 @@ and the grid is passed to ``GeomAPI_PointsToBSplineSurface`` with C2 continuity.
 
 It is a verification instrument, not a replacement for SALOME.
 """
-import math
-
 from OCP.BRep import BRep_Builder, BRep_Tool
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
-                                BRepBuilderAPI_MakeSolid, BRepBuilderAPI_MakeVertex,
-                                BRepBuilderAPI_MakeWire, BRepBuilderAPI_Sewing,
-                                BRepBuilderAPI_Transform)
+from OCP.BRepBuilderAPI import (
+    BRepBuilderAPI_MakeEdge,
+    BRepBuilderAPI_MakeFace,
+    BRepBuilderAPI_MakeSolid,
+    BRepBuilderAPI_MakeVertex,
+    BRepBuilderAPI_MakeWire,
+    BRepBuilderAPI_Sewing,
+    BRepBuilderAPI_Transform,
+)
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
-from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
+from OCP.BRepOffset import BRepOffset_Skin
+from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_ThruSections
 from OCP.BRepTools import BRepTools
-from OCP.GeomAPI import GeomAPI_Interpolate, GeomAPI_PointsToBSplineSurface
-from OCP.GeomAbs import GeomAbs_C2
 from OCP.Geom import Geom_Circle
+from OCP.GeomAbs import GeomAbs_Arc, GeomAbs_C2
+from OCP.GeomAPI import GeomAPI_Interpolate, GeomAPI_PointsToBSplineSurface
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 from OCP.GProp import GProp_GProps
 from OCP.IGESControl import IGESControl_Controller, IGESControl_Writer
 from OCP.Interface import Interface_Static
+from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
+from OCP.ShapeFix import ShapeFix_Face, ShapeFix_Solid
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
-from OCP.ShapeFix import ShapeFix_Solid
 from OCP.StlAPI import StlAPI_Writer
 from OCP.TColgp import TColgp_Array2OfPnt, TColgp_HArray1OfPnt
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_VERTEX, TopAbs_WIRE
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shell
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec, gp_XYZ
 
 LOG = []
 
@@ -54,6 +60,60 @@ def _edge_of(shape):
 
 class GeomBuilder:
     """Subset of ``geomBuilder`` used by AneuPy."""
+
+    ShapeType = {"AUTO": -1, "COMPOUND": 0, "COMPSOLID": 1, "SOLID": 2, "SHELL": 3, "FACE": 4, "WIRE": 5,
+                 "EDGE": 6, "VERTEX": 7}
+    _TOPABS = {2: TopAbs_SOLID, 3: TopAbs_SHELL, 4: TopAbs_FACE, 5: TopAbs_WIRE, 6: TopAbs_EDGE, 7: TopAbs_VERTEX}
+
+    def SubShapeAll(self, shape, kind):
+        explorer = TopExp_Explorer(shape.shape, self._TOPABS[kind])
+        result = []
+        while explorer.More():
+            result.append(Shape(explorer.Current()))
+            explorer.Next()
+        return result
+
+    def NumberOfSolids(self, shape):
+        return len(self.SubShapeAll(shape, 2))
+
+    def MinDistance(self, first, second):
+        tool = BRepExtrema_DistShapeShape(first.shape, second.shape)
+        tool.Perform()
+        if not tool.IsDone():
+            raise RuntimeError('MinDistance failed')
+        return tool.Value()
+
+    def MakeVertexOnSurface(self, face, u, v):
+        # As GEOMImpl_PointDriver: parameters are normalized on the bounds of the face.
+        topo = TopoDS.Face_s(face.shape)
+        u0, u1, v0, v1 = BRepTools.UVBounds_s(topo)
+        point = BRep_Tool.Surface_s(topo).Value(u0 + (u1 - u0) * float(u), v0 + (v1 - v0) * float(v))
+        return self.MakeVertex(point.X(), point.Y(), point.Z())
+
+    def MakeFaceFromSurface(self, face, wire):
+        surface = BRep_Tool.Surface_s(TopoDS.Face_s(face.shape))
+        builder = BRepBuilderAPI_MakeFace(surface, TopoDS.Wire_s(wire.shape), True)
+        if not builder.IsDone():
+            raise RuntimeError('MakeFaceFromSurface failed')
+        fixer = ShapeFix_Face(builder.Face())
+        fixer.Perform()
+        return Shape(fixer.Face(), keep=builder)
+
+    def MakeOffset(self, shape, offset):
+        # As GEOMImpl_OffsetDriver: BRepOffsetAPI_MakeOffsetShape with arc joins.
+        builder = BRepOffsetAPI_MakeOffsetShape()
+        builder.PerformByJoin(shape.shape, float(offset), 1.0e-7, BRepOffset_Skin, False, False, GeomAbs_Arc)
+        if not builder.IsDone():
+            return None
+        return Shape(builder.Shape(), keep=builder)
+
+    def GetFreeBoundary(self, shape):
+        analysis = ShapeAnalysis_FreeBounds(shape.shape, 1.0e-6, False, False)
+        closed_compound = analysis.GetClosedWires()
+        open_compound = analysis.GetOpenWires()
+        closed = self.SubShapeAll(Shape(closed_compound), 5)
+        opened = self.SubShapeAll(Shape(open_compound), 5)
+        return True, closed, opened
 
     def addToStudy(self, *args, **kwargs):
         return None
@@ -112,8 +172,27 @@ class GeomBuilder:
         return Shape(builder.Edge(), keep=builder)
 
     def MakeFaceWires(self, wires, isPlanarWanted=False):
-        wire_builder = BRepBuilderAPI_MakeWire(TopoDS.Edge_s(wires[0].shape))
-        face_builder = BRepBuilderAPI_MakeFace(wire_builder.Wire(), bool(isPlanarWanted))
+        if len(wires) > 1:
+            # Nested planar wires: the first is the outer boundary and the others are holes.
+            outer = TopoDS.Wire_s(wires[0].shape)
+            face_builder = BRepBuilderAPI_MakeFace(outer, True)
+            if not face_builder.IsDone():
+                raise RuntimeError('MakeFaceWires failed: the wire is not planar')
+            for hole in wires[1:]:
+                face_builder.Add(TopoDS.Wire_s(hole.shape))
+            fixer = ShapeFix_Face(face_builder.Face())
+            fixer.FixOrientation()
+            fixer.Perform()
+            return Shape(fixer.Face(), keep=face_builder)
+        if wires[0].shape.ShapeType() == TopAbs_WIRE:
+            wire_builder = None
+            wire = TopoDS.Wire_s(wires[0].shape)
+        else:
+            wire_builder = BRepBuilderAPI_MakeWire(TopoDS.Edge_s(wires[0].shape))
+            wire = wire_builder.Wire()
+        face_builder = BRepBuilderAPI_MakeFace(wire, bool(isPlanarWanted))
+        if not face_builder.IsDone():
+            raise RuntimeError('MakeFaceWires failed: the wire is not planar')
         return Shape(face_builder.Face(), keep=(wire_builder, face_builder))
 
     def MakeShell(self, faces):
@@ -235,16 +314,16 @@ class GeomBuilder:
             return shape
         return self._transform(shape, transform)
 
-    def MakeInterpol(self, points, *args, **kwargs):
+    def MakeInterpol(self, points, isClosed=False, doReordering=False):
         array = TColgp_HArray1OfPnt(1, len(points))
         for index, point in enumerate(points):
             array.SetValue(index + 1, gp_Pnt(*point.xyz))
-        interpolation = GeomAPI_Interpolate(array, False, 1.0e-7)
+        interpolation = GeomAPI_Interpolate(array, bool(isClosed), 1.0e-7)
         interpolation.Perform()
         builder = BRepBuilderAPI_MakeEdge(interpolation.Curve())
         return Shape(builder.Edge(), keep=(interpolation, builder))
 
-    def BasicProperties(self, shape, *args, **kwargs):
+    def BasicProperties(self, shape, theTolerance=1.0e-6):
         if shape.shape is None:
             return (0.0, 0.0, 0.0)
         linear, surface, volume = GProp_GProps(), GProp_GProps(), GProp_GProps()

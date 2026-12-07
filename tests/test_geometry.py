@@ -7,7 +7,14 @@ import warnings
 import numpy as np
 import pytest
 
-from aneupy import GeometryError, IdealizedParameters, add_lofted_solid, build_idealized_model, export_solids
+from aneupy import (
+    GeometryError,
+    GeometryWarning,
+    IdealizedParameters,
+    add_lofted_solid,
+    build_idealized_model,
+    export_solids,
+)
 from aneupy.pipelines import stations_from_arrays
 
 
@@ -43,23 +50,84 @@ def test_healthy_cylinder_has_the_analytic_volumes(geometry):
     domain = geometry.Domain()
     parameters = IdealizedParameters(length=100.0, radius_nondilated=10.0, radius_dilated=10.0)
     names = build_idealized_model(domain, parameters)
-    assert names == ["aneurysm_fluid", "aneurysm_intima_ILT", "media_solid", "adventitia_solid"]
+    assert names == ["aneurysm_fluid", "intima_solid", "media_solid", "adventitia_solid"]
     assert volume(geometry, domain, "aneurysm_fluid") == pytest.approx(np.pi * 100.0 * 100.0, rel=1e-5)
-    assert volume(geometry, domain, "aneurysm_intima_ILT") == pytest.approx(np.pi * 100.0 * (10.5 ** 2 - 100.0), rel=1e-4)
+    assert volume(geometry, domain, "intima_solid") == pytest.approx(np.pi * 100.0 * (10.5 ** 2 - 100.0), rel=1e-4)
     assert volume(geometry, domain, "media_solid") == pytest.approx(np.pi * 100.0 * (10.8 ** 2 - 10.5 ** 2), rel=1e-4)
-    assert volume(geometry, domain, "adventitia_solid") == pytest.approx(np.pi * 100.0 * (11.5 ** 2 - 10.8 ** 2), rel=1e-4)
+    expected = np.pi * 100.0 * (11.5 ** 2 - 10.8 ** 2)
+    assert volume(geometry, domain, "adventitia_solid") == pytest.approx(expected, rel=1e-4)
 
 
-@pytest.mark.parametrize("beta", [1.0, 0.2])
-def test_fusiform_and_saccular_match_the_prescribed_law(geometry, beta):
-    parameters = IdealizedParameters.from_descriptors(beta=beta, gamma=0.625, chi=2.5, neck_diameter=20.0)
+def analytic_distance(points, parameters, radius_function, center_function):
+    """Distance from points to the analytic surface of revolution-like tube, by dense search."""
+    from scipy.optimize import minimize
+
+    z = np.linspace(0.0, parameters.length, 2001)
+    angle = np.linspace(0.0, 2.0 * np.pi, 361)
+    centers = center_function(z)
+    radius = radius_function(z)
+    result = []
+    for point in points:
+        near = np.abs(z - point[2]) < 3.0
+        zz, aa = np.meshgrid(z[near], angle, indexing="ij")
+        cx, cy, rr = centers[near, 0][:, None], centers[near, 1][:, None], radius[near][:, None]
+        grid = np.stack([cx + rr * np.cos(aa), cy + rr * np.sin(aa), zz], axis=-1)
+        index = np.unravel_index(np.argmin(np.sum((grid - point) ** 2, axis=-1)), zz.shape)
+
+        def squared(values, point=point):
+            c = center_function([values[0]])[0]
+            r = radius_function([values[0]])[0]
+            return float(np.sum((np.array([c[0] + r * np.cos(values[1]), c[1] + r * np.sin(values[1]),
+                                           values[0]]) - point) ** 2))
+
+        best = minimize(squared, [zz[index], aa[index]], method="Nelder-Mead",
+                        options={"xatol": 1e-10, "fatol": 1e-14, "maxiter": 2000})
+        result.append(np.sqrt(best.fun))
+    return np.array(result)
+
+
+@pytest.mark.parametrize("beta", [1.0, 0.25])
+def test_surfaces_follow_the_law_and_layers_have_their_normal_thickness(geometry, beta):
+    parameters = IdealizedParameters.from_descriptors(beta=beta, gamma=0.625, chi=2.5, neck_diameter=10.0)
     domain = geometry.Domain()
-    build_idealized_model(domain, parameters)
-    fine = np.linspace(0.0, parameters.length, 4001)
-    weight = parameters.sac_weight(fine)
-    radius = parameters.radius_nondilated + weight * (parameters.radius_dilated - parameters.radius_nondilated)
-    expected = float(np.sum(0.5 * (radius[1:] ** 2 + radius[:-1] ** 2) * np.diff(fine)) * np.pi)
-    assert domain.solid_volume("aneurysm_fluid") == pytest.approx(expected, rel=2e-3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        build_idealized_model(domain, parameters)
+    assert domain.diagnostics["aneurysm_fluid"]["max_deviation_from_law_mm"] < 0.005
+    rng = np.random.default_rng(1)
+    samples = np.array(domain.sample_surface("intima_solid_outer", 40, 8))
+    samples = samples[rng.choice(samples.shape[0], 40, replace=False)]
+    distance = analytic_distance(samples, parameters, parameters.wall_radius_at, parameters.wall_center_at)
+    assert distance == pytest.approx(parameters.wall_thickness_intima, abs=2e-3)
+
+
+def test_v11_settings_give_a_deviation_warning(geometry):
+    parameters = IdealizedParameters.from_descriptors(beta=0.25, gamma=0.625, chi=2.5, neck_diameter=10.0,
+                                                      sac_shape="cos2", section_spacing=5.0)
+    with pytest.warns(GeometryWarning, match="prescribed law"):
+        build_idealized_model(geometry.Domain(), parameters)
+
+
+def test_thrombus_is_a_separate_solid_sharing_its_surfaces(geometry):
+    parameters = IdealizedParameters.from_descriptors(beta=0.25, gamma=0.625, chi=2.5, neck_diameter=10.0,
+                                                      ilt_thickness=6.0, lumen_x_shift=-3.0)
+    domain = geometry.Domain()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        names = build_idealized_model(domain, parameters)
+    assert names == ["aneurysm_fluid", "ilt_solid", "intima_solid", "media_solid", "adventitia_solid"]
+    vessel = domain.solid_volume("vessel_surface")
+    assert domain.solid_volume("aneurysm_fluid") + domain.solid_volume("ilt_solid") == pytest.approx(vessel, rel=1e-6)
+    assert domain.diagnostics["aneurysm_fluid"]["max_deviation_from_law_mm"] < 0.005
+    for name in names:
+        assert builder(geometry).NumberOfSolids(domain.solids[name].geom) == 1
+
+
+def test_wall_too_thick_for_the_curvature_is_rejected(geometry):
+    parameters = IdealizedParameters(length=40.0, radius_nondilated=5.0, radius_dilated=15.0, sac_fraction=0.3,
+                                     wall_thickness_adventitia=2.0)
+    with pytest.raises(GeometryError, match="concave radius"):
+        build_idealized_model(geometry.Domain(), parameters)
 
 
 def test_circle_seam_lies_on_local_x_and_plane_on_local_xy(geometry):
@@ -124,6 +192,7 @@ def test_exports_carry_physical_size(geometry, tmp_path):
     written = export_solids(domain, names[:1], str(tmp_path), formats=("step", "iges", "brep", "stl"))
     assert sorted(os.path.basename(path) for path in written) == [
         "aneurysm_fluid.brep", "aneurysm_fluid.iges", "aneurysm_fluid.step", "aneurysm_fluid.stl"]
+    assert json.loads((tmp_path / "solids.json").read_text())["solids"] == ["aneurysm_fluid"]
     step = tmp_path / "aneurysm_fluid.step"
     assert "SI_UNIT(.MILLI.,.METRE.)" in step.read_text()
     reader = STEPControl_Reader()
@@ -155,6 +224,39 @@ def test_failed_surface_is_detected(geometry, monkeypatch):
     centers = np.column_stack([np.zeros(5), np.zeros(5), np.linspace(0.0, 40.0, 5)])
     with pytest.raises(GeometryError, match="surface fit"):
         add_lofted_solid(domain, "x", stations_from_arrays(centers, np.full(5, 5.0)))
+
+
+def test_sparse_sections_that_give_a_dented_surface_are_rejected(geometry, monkeypatch):
+    domain = geometry.Domain()
+    centers = np.column_stack([np.zeros(5), np.zeros(5), np.linspace(0.0, 40.0, 5)])
+    real = domain._sample_face
+
+    def dented(face, *args, **kwargs):
+        points = np.array(real(face, *args, **kwargs))
+        middle = np.abs(points[:, 2] - 15.0) < 2.0
+        points[middle, :2] *= 0.15
+        return points.tolist()
+
+    monkeypatch.setattr(domain, "_sample_face", dented)
+    with pytest.raises(GeometryError, match="too sparse"):
+        add_lofted_solid(domain, "x", stations_from_arrays(centers, np.full(5, 5.0)))
+
+
+def test_crossing_boundaries_of_the_former_manual_example_are_rejected(geometry):
+    sections = [(0., 5., 4.5), (10., 5., 4.5), (20., 5., 4.5), (30., 7., 6.7), (50., 12.5, 10.3),
+                (70., 7., 6.7), (80., 5., 4.5), (90., 5., 4.5), (100., 5., 4.5)]
+    domain = geometry.Domain()
+    for index, (axial, outer, lumen) in enumerate(sections):
+        for kind, radius in (("outer", outer), ("lumen", lumen)):
+            domain.add_section("{}_{}".format(kind, index), origin=[0.0, 0.0, axial])
+            domain.sections["{}_{}".format(kind, index)].add_circle(radius)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for kind in ("outer", "lumen"):
+            domain.add_shell(kind, ["{}_{}".format(kind, i) for i in range(len(sections))])
+            domain.add_solid_from_shell(kind + "_solid", kind)
+    with pytest.raises(GeometryError, match="cross"):
+        domain.add_solid_from_cut("wall", ["outer_solid", "lumen_solid"])
 
 
 def test_manual_sections_out_of_order_are_rejected(geometry):
@@ -236,16 +338,41 @@ def test_nonplanar_centerline_has_no_twist(geometry):
 
 
 @pytest.mark.parametrize("script, arguments", [
-    ("idealized_manual.py", []), ("idealized_automatic.py", []), ("image_derived.py", []),
+    ("idealized_manual.py", []), ("idealized_automatic.py", []),
+    ("idealized_automatic.py", ["params_idealized_thrombus.json"]), ("image_derived.py", []),
     ("image_derived.py", ["params_image_derived_2.json"]), ("custom_pipeline.py", []),
 ])
-def test_examples_run(geometry, tmp_path, monkeypatch, script, arguments):
+def test_examples_run_without_warnings_and_give_valid_solids(geometry, tmp_path, monkeypatch, script, arguments):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     examples = os.path.join(root, "examples")
     monkeypatch.setenv("ANEUPY_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(sys, "argv", [script] + [os.path.join(examples, item) for item in arguments])
-    runpy.run_path(os.path.join(examples, script), run_name="__main__")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", GeometryWarning)
+        # The example wall area table repeats positions on purpose; that warning is expected.
+        warnings.filterwarnings("ignore", message=".*abscissa is not strictly increasing.*")
+        namespace = runpy.run_path(os.path.join(examples, script), run_name="__main__")
     assert any(name.endswith(".step") for _, _, files in os.walk(str(tmp_path)) for name in files)
+    domain = namespace.get("domain")
+    for name, solid in domain.solids.items():
+        assert builder(geometry).NumberOfSolids(solid.geom) == 1, name
+    if script == "idealized_manual.py":
+        fluid, wall = domain.solid_volume("aneurysm_fluid"), domain.solid_volume("aneurysm_solid")
+        assert domain.solid_volume("aneurysm_outer") == pytest.approx(fluid + wall, rel=1e-6)
+        low, high = domain.surface_gap("aneurysm_fluid", "aneurysm_outer")
+        assert 1.3 < low <= high < 1.55
+
+
+@pytest.mark.parametrize("listing", ["listing1_manual_sections.py", "listing2_descriptors.py"])
+def test_listings_of_the_article_run_as_printed(geometry, tmp_path, monkeypatch, listing):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    monkeypatch.chdir(tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", GeometryWarning)
+        namespace = runpy.run_path(os.path.join(root, "examples", "listings", listing), run_name="__main__")
+    for solid in namespace["domain"].solids.values():
+        assert builder(geometry).NumberOfSolids(solid.geom) == 1
+    assert os.listdir(str(tmp_path / "output"))
 
 
 def test_entry_script_and_null_parameter(geometry, tmp_path, monkeypatch, capsys):
@@ -271,5 +398,6 @@ def test_command_line(geometry, tmp_path, capsys):
     assert main(["image-derived", "--config", os.path.join(examples, "params_image_derived_1.json"),
                  "--output-dir", str(tmp_path / "b"), "--formats", "stl"]) == 0
     assert (tmp_path / "b" / "wall_ilt.stl").exists()
-    assert main(["idealized", "--radius_dilated", "1", "--radius_nondilated", "5", "--output-dir", str(tmp_path / "c")]) == 2
+    assert main(["idealized", "--radius_dilated", "1", "--radius_nondilated", "5",
+                 "--output-dir", str(tmp_path / "c")]) == 2
     assert "error" in capsys.readouterr().err

@@ -21,6 +21,7 @@ from .pipelines import (
                         Station,
                         add_layered_solids,
                         add_lofted_solid,
+                        add_offset_layers,
                         build_idealized_model,
                         build_image_derived_model,
                         export_solids,
@@ -29,7 +30,7 @@ from .pipelines import (
 from .profiles import AreaProfile, load_area_profile
 from .validation import GeometryError, GeometryWarning
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 __all__ = [
     "AreaProfile",
@@ -40,6 +41,7 @@ __all__ = [
     "Station",
     "add_layered_solids",
     "add_lofted_solid",
+    "add_offset_layers",
     "build_idealized_model",
     "build_image_derived_model",
     "export_solids",

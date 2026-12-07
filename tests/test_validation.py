@@ -75,10 +75,56 @@ def test_cut_volume_check():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         v.check_cut_volume(50.0, 100.0, 50.0, "c")
-    with pytest.warns(GeometryWarning):
+    with pytest.raises(GeometryError, match="removed 20 mm3 instead of 50 mm3"):
         v.check_cut_volume(80.0, 100.0, 50.0, "c")
     with pytest.raises(GeometryError, match="no material"):
         v.check_cut_volume(0.0, 100.0, 150.0, "c")
+    with pytest.raises(GeometryError, match="2 separate solids"):
+        v.check_cut_volume(50.0, 100.0, 50.0, "c", n_solids=2)
+
+
+def test_surface_gap_check():
+    v.check_surface_gap(0.4, "a", "b")
+    with pytest.raises(GeometryError, match="touch or cross"):
+        v.check_surface_gap(0.0, "a", "b")
+
+
+def test_offset_solid_check():
+    area, distance = 2.0 * np.pi * 5.0 * 100.0, 0.5
+    exact = np.pi * 100.0 * (5.5 ** 2 - 25.0)
+    v.check_offset_solid(np.pi * 2500.0 + exact, np.pi * 2500.0, area, distance, (0.5, 0.5), "o")
+    with pytest.raises(GeometryError, match="instead of"):
+        v.check_offset_solid(np.pi * 2500.0 + exact, np.pi * 2500.0, area, distance, (0.4, 0.5), "o")
+    with pytest.raises(GeometryError, match="folds"):
+        v.check_offset_solid(np.pi * 2500.0 + 0.1 * exact, np.pi * 2500.0, area, distance, (0.5, 0.5), "o")
+
+
+def test_station_deviation_of_exact_and_dented_cone():
+    z = np.linspace(0.0, 40.0, 5)
+    centers = np.column_stack([np.zeros(5), np.zeros(5), z])
+    normals = np.tile([0.0, 0.0, 1.0], (5, 1))
+    radii = 5.0 + 0.1 * z
+    fine = np.linspace(0.0, 40.0, 81)
+    angle = np.linspace(0.0, 2.0 * np.pi, 9)[:-1]
+    zz, aa = np.meshgrid(fine, angle)
+    radius = 5.0 + 0.1 * zz
+    points = np.column_stack([(radius * np.cos(aa)).ravel(), (radius * np.sin(aa)).ravel(), zz.ravel()])
+    deviation, reference = v.station_deviation(points, centers, normals, radii)
+    assert np.nanmax(np.abs(deviation)) < 1e-9
+    assert v.check_surface_deviation(deviation, reference, "cone", 0.05) < 1e-9
+    dented = points.copy()
+    middle = np.abs(dented[:, 2] - 15.0) < 2.0
+    dented[middle, :2] *= 0.2
+    deviation, reference = v.station_deviation(dented, centers, normals, radii)
+    with pytest.raises(GeometryError, match="too sparse"):
+        v.check_surface_deviation(deviation, reference, "cone", 0.05)
+    reversed_deviation, _ = v.station_deviation(points, centers[::-1], -normals, radii[::-1])
+    assert np.nanmax(np.abs(reversed_deviation)) < 1e-9
+
+
+def test_surface_deviation_warning():
+    with pytest.warns(GeometryWarning, match="departs"):
+        v.check_surface_deviation([0.1, -0.02], [10.0, 10.0], "s", 0.05)
 
 
 def test_none_is_rejected():

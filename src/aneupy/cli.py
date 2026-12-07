@@ -17,7 +17,7 @@ from .profiles import load_area_profile, read_table
 from .validation import GeometryError
 
 IMAGE_DERIVED_DEFAULTS = {"n_sections": None, "centerline_cutoff": 30.0, "profile_cutoff": 30.0,
-                          "normal_mode": "tangent", "flip_profiles": False}
+                          "normal_mode": "tangent", "flip_profiles": False, "abscissa": "scaled"}
 
 
 def build_parser():
@@ -29,7 +29,11 @@ def build_parser():
     idealized = commands.add_parser("idealized", help="idealized model from parameters")
     idealized.add_argument("--config", help="JSON file with parameters")
     for field in IdealizedParameters.FIELDS:
-        idealized.add_argument("--" + field, type=float, help="overrides the configuration file")
+        if field == "sac_shape":
+            idealized.add_argument("--sac_shape", choices=IdealizedParameters.SHAPES,
+                                   help="overrides the configuration file")
+        else:
+            idealized.add_argument("--" + field, type=float, help="overrides the configuration file")
 
     derived = commands.add_parser("image-derived", help="parametric model from a centerline and area profiles")
     derived.add_argument("--config", required=True, help="JSON file (see examples/)")
@@ -74,7 +78,7 @@ def run(arguments):
         else:
             parameters = IdealizedParameters(**{key: value for key, value in overrides.items() if value is not None})
         names = build_idealized_model(domain, parameters)
-        diagnostics = parameters.to_dict()
+        diagnostics = dict(parameters.to_dict(), measured=domain.diagnostics)
         study = "idealized_study.hdf"
     else:
         config = _read_image_derived_config(arguments.config)
@@ -83,7 +87,7 @@ def run(arguments):
             read_table(config["centerline_file"], 3), load_area_profile(config["wall_area_file"], "wall area"),
             load_area_profile(config["lumen_area_file"], "lumen area"), **options)
         names = build_image_derived_model(domain, stations)
-        diagnostics = stations.diagnostics
+        diagnostics = dict(stations.diagnostics, measured=domain.diagnostics)
         study = "image_derived_study.hdf"
     written = export_solids(domain, names, arguments.output_dir, arguments.formats)
     domain.save(os.path.join(arguments.output_dir, study))

@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.2.0
+
+Revision made in response to the peer review of the AneuPy article.
+
+### Changed
+
+- **Wall layers have uniform normal thickness.** The intima, media and adventitia of idealized models are now
+  normal offsets of the vessel surface, lofted through rings of exactly offset points, instead of circles whose
+  radius was increased by the thickness. In version 1.1 a 0.5 mm intima measured 0.31 to 0.43 mm along the normal
+  where the surface is inclined, and differently on the two sides of an asymmetric sac, which coupled asymmetry
+  and wall thickness. The thickness of every layer is now checked on the built surface against the analytic
+  vessel surface (error above 1%).
+- **The thrombus is a separate solid, `ilt_solid`.** It was merged with the intima in `aneurysm_intima_ILT`. It
+  ends inside the sac and meets the wall at a finite angle (`ilt_end_weight`), and it can be eccentric
+  (`lumen_x_shift`, `lumen_y_shift`). Fluid, thrombus and vessel share their surfaces exactly. Idealized models
+  now give `aneurysm_fluid`, `ilt_solid` (with a thrombus), `intima_solid`, `media_solid` and `adventitia_solid`.
+- **C2 sac law by default.** `w = (1 - s^2)^3` has continuous curvature where the sac meets the necks; the
+  `cos^2` law of version 1.1, whose curvature (and hoop membrane resultant) jumps there, remains available with
+  `sac_shape="cos2"`.
+- **Finer default sections.** `section_spacing` is 1 mm (5 mm before). The lumen of the figure models now departs
+  from the prescribed law by less than 0.001 mm (0.20 mm before).
+- **Layers without Boolean operations.** Each layer is bounded by the surfaces of its neighbours and two planar
+  rings (`Domain.add_solid_between`), so adjacent layers share their interface exactly.
+
+### Fixed
+
+- **Failed cuts were accepted with a warning.** A cut that leaves several solids, or does not remove the whole
+  inner solid, now raises `GeometryError`. In the manual example of version 1.1 the lumen and outer surfaces
+  crossed between sections, and the exported wall still filled the lumen (two solids).
+- **Surfaces were not checked between sections.** Every lofted surface is now sampled and compared with the radii
+  interpolated between its sections (error above 25% of the radius, warning above 0.05 mm and 2%). A surface that
+  narrows far below its sections between them is rejected.
+- **Manual example.** Its sections are now 5 mm apart and its wall has a constant thickness, so the lumen stays
+  inside the wall everywhere; the test checks the geometry and not only that a file is written.
+- **Continuous integration.** The lint step checked a folder that no longer existed, so the tests never ran. Lint
+  now covers `src`, `tests`, `examples` and `tools`, and the job fails if a test fails or is skipped.
+- **Area profiles.** The meaning of the first column of the area tables is now explicit (`abscissa="scaled"`
+  or `"arc_length"`), and the scale factor of the mapping onto the centerline is reported.
+- `tools/generate_api_docs.py` read the package from its former location.
+
+### Added
+
+- `examples/mesh_gmsh.py`: conformal tetrahedral mesh with Gmsh, with one physical volume per solid, named
+  boundaries (`inlet`, `outlet`, `wall_end_1`, `wall_end_2`, interfaces `a__b`, `outer_wall`), stated mesh
+  settings, element quality and a check that every interface is conformal.
+- `examples/solve_pressurized_wall.py`: linear-elastic solve of a pressurized wall on that mesh with scikit-fem,
+  verified against the Lamé solution of a layered cylinder.
+- `examples/listings/`: the listings of the article, run as printed by the tests.
+- `export_solids` writes `solids.json` (solid names and measured diagnostics); `Domain.diagnostics` records the
+  measured deviation from the sections and the law, and the layer thicknesses.
+- `tools/smoothing_table.py` computes every value of the smoothing table of the article and its sensitivity to
+  the interpolant; `tools/verify_revision.py` produces the figures that check this revision.
+- Optional dependencies `mesh = ["gmsh", "scikit-fem"]`.
+
 ## 1.1.0
 
 Revision made during the peer review of the AneuPy article.

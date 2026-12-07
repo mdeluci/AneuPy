@@ -10,6 +10,7 @@ The functions accept any object with the ``Domain`` interface and do not import 
 """
 
 import collections
+import json
 import os
 
 import numpy as np
@@ -20,16 +21,25 @@ from .validation import (
     GeometryError,
     as_finite_array,
     check_nested_radii,
+    check_offset_thickness,
     check_sections_do_not_intersect,
     check_strictly_increasing,
+    check_surface_deviation,
+    check_surface_gap,
     check_tube_curvature,
 )
+
+#: Largest axial distance in mm between the rings of a lofted offset surface in the sac.
+RING_SPACING = 1.0
+
+#: Names of the wall layers of idealized models, from the inside outwards.
+WALL_LAYERS = ("intima_solid", "media_solid", "adventitia_solid")
 
 #: One circular cross-section: centre, radius and local axes (the normal is X x Y).
 Station = collections.namedtuple("Station", "center radius x_axis y_axis")
 
 #: Formats written by default by :func:`export_solids`.
-DEFAULT_FORMATS = ("step", "stl", "iges")
+DEFAULT_FORMATS = ("step", "brep", "stl", "iges")
 
 ImageDerivedStations = collections.namedtuple(
     "ImageDerivedStations", "arc_length centers normals x_axes y_axes wall_radius lumen_radius curvature "
@@ -59,8 +69,18 @@ def stations_from_arrays(centers, radii, x_axes=None, y_axes=None):
             for i in range(count)]
 
 
+def _record(domain, name, key, value):
+    """Store a diagnostic value of a solid on the domain, if it keeps diagnostics."""
+    diagnostics = getattr(domain, "diagnostics", None)
+    if diagnostics is not None:
+        diagnostics.setdefault(name, {})[key] = value
+
+
 def add_lofted_solid(domain, name, stations, **shell_options):
     """Add sections, a closed shell and a solid through the given stations.
+
+    The lofted surface is compared with the stations when the shell is built (see
+    :meth:`aneupy.geometry.Domain.add_shell`).
 
     Parameters
     ----------
@@ -71,7 +91,8 @@ def add_lofted_solid(domain, name, stations, **shell_options):
     stations : sequence of Station
         Cross-sections in axial order.
     **shell_options
-        Options of :class:`aneupy.geometry.Shell`.
+        Options of :meth:`aneupy.geometry.Domain.add_shell` and :class:`aneupy.geometry.Shell`,
+        for example ``surface_tolerance``.
 
     Returns
     -------
@@ -91,7 +112,14 @@ def add_lofted_solid(domain, name, stations, **shell_options):
 
 
 def add_layered_solids(domain, inner_name, inner_stations, layers, **shell_options):
-    """Build an inner solid and the concentric layers around it.
+    """Build an inner solid and the layers around it, each lofted through its own stations.
+
+    Each layer is the cut of its outer solid and the previous boundary. Before each cut, the
+    local thickness between the two surfaces is measured, and the cut is rejected if the
+    surfaces cross anywhere, also between stations (see
+    :meth:`aneupy.geometry.Domain.add_solid_from_cut`). The
+    thickness of these layers is prescribed in the section planes; use
+    :func:`add_offset_layers` for layers of uniform normal thickness.
 
     Parameters
     ----------
@@ -105,7 +133,7 @@ def add_layered_solids(domain, inner_name, inner_stations, layers, **shell_optio
         ``(layer_name, outer_stations)`` from the inside outwards. Each layer is the solid
         between its outer stations and the previous boundary.
     **shell_options
-        Options of :class:`aneupy.geometry.Shell`.
+        Options of :func:`add_lofted_solid` and of :class:`aneupy.geometry.Shell`.
 
     Returns
     -------
@@ -118,14 +146,124 @@ def add_layered_solids(domain, inner_name, inner_stations, layers, **shell_optio
     for layer_name, outer_stations in layers:
         boundary = "{}_outer".format(layer_name)
         add_lofted_solid(domain, boundary, outer_stations, **shell_options)
+        _check_gap(domain, previous, boundary)
         domain.add_solid_from_cut(name=layer_name, solids=[boundary, previous])
         names.append(layer_name)
         previous = boundary
     return names
 
 
-def build_idealized_model(domain, parameters, **shell_options):
-    """Build the fluid domain and the wall layers of an idealized aneurysm.
+def _check_gap(domain, inner, outer):
+    """Check that two nested lateral surfaces keep apart, and record the local thickness between them."""
+    low, high = domain.surface_gap(inner, outer)
+    check_surface_gap(low, inner, outer)
+    _record(domain, outer, "thickness_from_{}_mm".format(inner), [low, high])
+
+
+def add_offset_layers(domain, inner_name, layers, rings=None, distance_to_inner=None, tolerance=0.01):
+    """Add layers of uniform normal thickness around a solid.
+
+    Each layer boundary is the normal offset of the lateral surface of ``inner_name`` by the
+    accumulated thickness, so the thickness of every layer, measured along the surface
+    normal, equals its nominal value everywhere, including where the surface is inclined or
+    asymmetric. Each layer shares its inner surface with the previous boundary, so adjacent
+    layers meet without gap or overlap.
+
+    Two constructions are available. With ``rings``, the offset surface is lofted through
+    rings of exactly offset points (a B-spline surface, as the other surfaces of the model).
+    Without it, GEOM's ``MakeOffset`` builds an offset surface; the ends of ``inner_name``
+    must then be perpendicular to its surface.
+
+    Parameters
+    ----------
+    domain : aneupy.geometry.Domain
+        Target domain.
+    inner_name : str
+        Solid around which the layers are built.
+    layers : sequence of tuple
+        ``(layer_name, thickness)`` from the inside outwards, with thickness in mm.
+    rings : callable, optional
+        ``rings(distance)`` returns the offset rings at ``distance``: one array of shape
+        ``(n, m, 3)``, or a list of such arrays for a surface lofted in pieces that share their
+        end rings.
+    distance_to_inner : callable, optional
+        ``distance_to_inner(points)`` returns the exact distance of points to the inner surface.
+        With ``rings``, it is used to check the thickness of each boundary.
+    tolerance : float, optional
+        Admissible relative error of the measured thickness.
+
+    Returns
+    -------
+    list of str
+        Names of the layers.
+    """
+    names = []
+    previous = inner_name
+    accumulated = 0.0
+    for layer_name, thickness in layers:
+        accumulated += float(thickness)
+        boundary = "{}_outer".format(layer_name)
+        if rings is None:
+            domain.add_solid_from_offset(boundary, inner_name, accumulated)
+        else:
+            groups = rings(accumulated)
+            groups = [groups] if isinstance(groups, np.ndarray) else list(groups)
+            shells = []
+            for number, group in enumerate(groups):
+                shells.append("{}_shell_{}".format(boundary, number))
+                domain.add_shell_through_rings(shells[-1], group, caps=(number == 0, number == len(groups) - 1))
+            domain.add_solid_from_faces(boundary, shells, "own")
+            if distance_to_inner is not None:
+                measured = distance_to_inner(np.asarray(domain.sample_surface(boundary, 96, 12), dtype=float))
+                check_offset_thickness(measured, accumulated, boundary, tolerance)
+                _record(domain, boundary, "offset_distance_range_mm", [float(measured.min()), float(measured.max())])
+        domain.add_solid_between(layer_name, boundary, previous)
+        _record(domain, layer_name, "normal_thickness_mm", float(thickness))
+        names.append(layer_name)
+        previous = boundary
+    return names
+
+
+def _check_against_law(domain, name, center_function, radius_function, tolerance):
+    """Compare a lofted idealized surface with its prescribed law and record the deviation."""
+    points = np.asarray(domain.sample_surface(name), dtype=float)
+    axial = points[:, 2]
+    centers = center_function(axial)
+    radial = np.hypot(points[:, 0] - centers[:, 0], points[:, 1] - centers[:, 1])
+    reference = radius_function(axial)
+    largest = check_surface_deviation(radial - reference, reference, name, tolerance,
+                                      what="the prescribed law of the sac")
+    _record(domain, name, "max_deviation_from_law_mm", largest)
+    return largest
+
+
+def _add_open_loft(domain, name, stations, **shell_options):
+    """Add the sections and an open shell (lateral surface only) through stations."""
+    section_names = []
+    for index, station in enumerate(stations):
+        section_name = "{}_section_{}".format(name, index)
+        domain.add_section(name=section_name, origin=station.center, x_axis=station.x_axis, y_axis=station.y_axis)
+        domain.sections[section_name].add_circle(radius=station.radius)
+        section_names.append(section_name)
+    domain.add_shell(name=name, sections=section_names, closed=False, **shell_options)
+    return section_names
+
+
+def build_idealized_model(domain, parameters, surface_tolerance=0.02, **shell_options):
+    """Build the fluid domain, the thrombus and the wall layers of an idealized aneurysm.
+
+    Every surface is lofted in pieces split at the ends of the sac and, with a thrombus, at the
+    ends of the thrombus. The necks are then exact cylinders, and each piece of the sac is lofted
+    through a moderate number of sections, which avoids the ripples that a single loft through
+    many sections can develop. Adjacent pieces share their boundary circles. The fluid domain and
+    the thrombus share the lumen surface, and the fluid domain and the vessel share the other
+    pieces, so the solids meet without overlap. The lofted surfaces are compared with the
+    prescribed law between sections.
+
+    The intima, media and adventitia are normal offsets of the vessel surface, lofted through
+    rings of exactly offset points (at most 1 mm apart), so each layer has its nominal thickness
+    everywhere; the thickness is verified on the built surfaces against the analytic vessel
+    surface.
 
     Parameters
     ----------
@@ -133,35 +271,103 @@ def build_idealized_model(domain, parameters, **shell_options):
         Target domain.
     parameters : IdealizedParameters
         Model parameters.
+    surface_tolerance : float, optional
+        Deviation from the prescribed law, in mm, above which a warning is emitted.
     **shell_options
-        Options of :class:`aneupy.geometry.Shell`.
+        Options of :meth:`aneupy.geometry.Domain.add_shell`.
 
     Returns
     -------
     list of str
-        ``aneurysm_fluid``, ``aneurysm_intima_ILT``, ``media_solid`` and ``adventitia_solid``.
-        The intima and any thrombus form one solid.
+        ``aneurysm_fluid``, ``ilt_solid`` (only if there is a thrombus), ``intima_solid``,
+        ``media_solid`` and ``adventitia_solid``.
+
+    Raises
+    ------
+    GeometryError
+        If the wall is thicker than the smallest concave radius of curvature of the vessel
+        surface, where a normal offset would fold.
     """
     if not isinstance(parameters, IdealizedParameters):
         raise GeometryError("parameters must be an IdealizedParameters instance")
-    centers = parameters.centers()
-    check_strictly_increasing(centers[:, 2], "axial positions")
-    wall = parameters.wall_inner_radii()
-    outer_intima = wall + parameters.wall_thickness_intima
-    outer_media = outer_intima + parameters.wall_thickness_media
-    outer_adventitia = outer_media + parameters.wall_thickness_adventitia
-    lumen = parameters.lumen_radii()
-    check_nested_radii(lumen, outer_intima, "lumen", "intima")
-    layers = [("aneurysm_intima_ILT", stations_from_arrays(centers, outer_intima)),
-              ("media_solid", stations_from_arrays(centers, outer_media)),
-              ("adventitia_solid", stations_from_arrays(centers, outer_adventitia))]
-    return add_layered_solids(domain, "aneurysm_fluid", stations_from_arrays(centers, lumen), layers,
-                              **shell_options)
+    positions = parameters.axial_positions()
+    check_strictly_increasing(positions, "axial positions")
+    concave = parameters.min_concave_radius()
+    if parameters.total_wall_thickness >= 0.9 * concave:
+        raise GeometryError("The wall ({:.2f} mm) is too thick for the smallest concave radius of curvature of the "
+                            "vessel surface ({:.2f} mm): its normal offset would fold. Lengthen the sac or reduce "
+                            "the dilation.".format(parameters.total_wall_thickness, concave))
+    neck = 0.5 * (parameters.length - parameters.aneurysm_length)
+    breaks = [0.0, neck, parameters.length - neck, parameters.length]
+    thrombus = None
+    if parameters.has_thrombus:
+        thrombus = parameters.thrombus_extent()
+        breaks[2:2] = list(thrombus)
+    indices = [int(np.argmin(np.abs(positions - value))) for value in breaks]
+    pieces = list(zip(indices[:-1], indices[1:]))
+    wall = stations_from_arrays(parameters.centers(), parameters.wall_inner_radii())
+    vessel_shells, fluid_shells = [], []
+    first_section = last_section = None
+    for number, (start, stop) in enumerate(pieces):
+        name = "vessel_{}".format(number)
+        sections = _add_open_loft(domain, name, wall[start:stop + 1], **shell_options)
+        first_section = sections[0] if number == 0 else first_section
+        last_section = sections[-1]
+        vessel_shells.append(name)
+        fluid_shells.append(name)
+    caps = [first_section, last_section]
+    names = ["aneurysm_fluid"]
+    if thrombus is None:
+        domain.add_solid_from_faces("aneurysm_fluid", vessel_shells, caps,
+                                    expected_volume=sum(domain.shells[name].expected_volume for name in vessel_shells))
+        vessel = "aneurysm_fluid"
+    else:
+        middle = 2
+        start, stop = pieces[middle]
+        lumen_centers = parameters.lumen_centers()
+        centers = parameters.centers()
+        eccentricity = np.hypot(*(lumen_centers[start + 1:stop, :2] - centers[start + 1:stop, :2]).T)
+        check_nested_radii(parameters.lumen_radii()[start + 1:stop] + eccentricity,
+                           parameters.wall_inner_radii()[start + 1:stop], "lumen", "vessel wall", warn_thickness=0.0)
+        lumen = stations_from_arrays(lumen_centers, parameters.lumen_radii())
+        _add_open_loft(domain, "lumen_thrombus", lumen[start:stop + 1], **shell_options)
+        fluid_shells[middle] = "lumen_thrombus"
+        total = sum(domain.shells[name].expected_volume for name in vessel_shells)
+        thrombus_volume = domain.shells[vessel_shells[middle]].expected_volume - \
+            domain.shells["lumen_thrombus"].expected_volume
+        vessel = "vessel_surface"
+        domain.add_solid_from_faces(vessel, vessel_shells, caps, expected_volume=total)
+        domain.add_solid_from_faces("aneurysm_fluid", fluid_shells, caps, expected_volume=total - thrombus_volume)
+        domain.add_solid_from_faces("ilt_solid", [vessel_shells[middle], "lumen_thrombus"],
+                                    expected_volume=thrombus_volume)
+        names.append("ilt_solid")
+    _check_against_law(domain, vessel, parameters.wall_center_at, parameters.wall_radius_at, surface_tolerance)
+    if thrombus is not None:
+        _check_against_law(domain, "aneurysm_fluid", parameters.lumen_center_at, parameters.lumen_radius_at,
+                           surface_tolerance)
+
+    def rings(distance):
+        """Offset rings of each piece: two for a cylindrical neck, at most 1 mm apart elsewhere."""
+        result = []
+        for start, stop in pieces:
+            low, high = positions[start], positions[stop]
+            if high <= neck + 1.0e-9 or low >= parameters.length - neck - 1.0e-9:
+                axial = np.array([low, high])
+            else:
+                axial = np.linspace(low, high, max(int(np.ceil((high - low) / RING_SPACING)), 2) + 1)
+            result.append(parameters.offset_rings(distance, axial))
+        return result
+
+    thicknesses = (parameters.wall_thickness_intima, parameters.wall_thickness_media,
+                   parameters.wall_thickness_adventitia)
+    names.extend(add_offset_layers(domain, vessel, list(zip(WALL_LAYERS, thicknesses)), rings=rings,
+                                   distance_to_inner=parameters.distance_to_vessel_surface))
+    return names
 
 
 def prepare_image_derived_stations(centerline_points, wall_profile, lumen_profile, n_sections=None,
                                    centerline_cutoff=30.0, profile_cutoff=30.0, normal_mode="tangent",
-                                   flip_profiles=False):
+                                   flip_profiles=False, abscissa="scaled"):
     """Compute and check the cross-sections of an image-derived parametric model.
 
     The steps are: smooth the centerline, map both area profiles onto its arc length,
@@ -182,6 +388,13 @@ def prepare_image_derived_stations(centerline_points, wall_profile, lumen_profil
         Section normals follow the centerline tangent or the global Z axis.
     flip_profiles : bool, optional
         If true, the first abscissa corresponds to the last centerline point.
+    abscissa : {"scaled", "arc_length"}, optional
+        Meaning of the first column of the area tables. ``"scaled"``: a position along the
+        vessel in any unit; the common range of both tables is mapped linearly onto the
+        whole centerline, and the scale factor (mm of arc length per unit) is reported in the
+        diagnostics. ``"arc_length"``: the arc length in mm along the centerline from its
+        first point (from its last point with ``flip_profiles``); positions are used as they
+        are, and the tables must lie within the centerline.
 
     Returns
     -------
@@ -195,6 +408,8 @@ def prepare_image_derived_stations(centerline_points, wall_profile, lumen_profil
     """
     if normal_mode not in ("tangent", "z"):
         raise GeometryError("normal_mode must be 'tangent' or 'z', got '{}'".format(normal_mode))
+    if abscissa not in ("scaled", "arc_length"):
+        raise GeometryError("abscissa must be 'scaled' or 'arc_length', got '{}'".format(abscissa))
     centerline = Centerline(centerline_points, cutoff_length=centerline_cutoff)
     if n_sections is None:
         n_sections = max(12, int(round(centerline.length / 5.0)) + 1)
@@ -203,8 +418,15 @@ def prepare_image_derived_stations(centerline_points, wall_profile, lumen_profil
     arc_length = centerline.stations(n_sections)
     first = min(wall_profile.abscissa_range[0], lumen_profile.abscissa_range[0])
     last = max(wall_profile.abscissa_range[1], lumen_profile.abscissa_range[1])
+    if abscissa == "arc_length":
+        if first < -1.0 or last > centerline.length + 1.0:
+            raise GeometryError("With abscissa='arc_length' the area tables must lie within the centerline "
+                                "(0 to {:.1f} mm); they span {:.1f} to {:.1f}".format(centerline.length, first, last))
+        mapped = (0.0, centerline.length)
+    else:
+        mapped = (first, last)
     arguments = dict(length=centerline.length, cutoff_length=profile_cutoff, flip=flip_profiles,
-                     abscissa_range=(first, last))
+                     abscissa_range=mapped)
     grid, wall_values = wall_profile.radius_on_arc_length(**arguments)
     _, lumen_values = lumen_profile.radius_on_arc_length(**arguments)
     wall_radius = np.interp(arc_length, grid, wall_values)
@@ -228,6 +450,10 @@ def prepare_image_derived_stations(centerline_points, wall_profile, lumen_profil
         curvature_ratio = None
     diagnostics = {
         "centerline_length_mm": centerline.length,
+        "abscissa": abscissa,
+        "profile_abscissa_range": [first, last],
+        "profile_scale_factor_mm_per_unit": centerline.length / (mapped[1] - mapped[0]) if abscissa == "scaled"
+        else 1.0,
         "centerline_deviation_mm": centerline.deviation_from_input,
         "n_sections": int(n_sections),
         "section_spacing_mm": centerline.length / (int(n_sections) - 1),
@@ -280,9 +506,19 @@ def export_solids(domain, names, directory, formats=DEFAULT_FORMATS):
     -------
     list of str
         Paths of the written files.
+
+    Notes
+    -----
+    The directory also receives ``solids.json``, which lists the solid names in order (the
+    fluid domain first) and the measured diagnostics of the domain. ``examples/mesh_gmsh.py``
+    reads it.
     """
     if not os.path.isdir(directory):
         os.makedirs(directory)
+    manifest = {"solids": list(names), "formats": [str(item).lower() for item in formats],
+                "units": "mm", "diagnostics": getattr(domain, "diagnostics", {})}
+    with open(os.path.join(directory, "solids.json"), "w") as handle:
+        json.dump(manifest, handle, indent=2, sort_keys=True)
     written = []
     for file_format in formats:
         exporter = getattr(domain, "export_{}".format(str(file_format).lower()), None)

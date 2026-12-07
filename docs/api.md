@@ -29,6 +29,8 @@ Attributes
 ----------
 sections, shells, solids : dict
     Created entities by name.
+diagnostics : dict
+    Measured quality of each solid, filled by the pipelines.
 ```
 
 #### `Domain.add_section(self, name, origin, x_axis=None, y_axis=None, folder=True)`
@@ -37,10 +39,17 @@ sections, shells, solids : dict
 Add a :class:`Section`. See that class for the arguments.
 ```
 
-#### `Domain.add_shell(self, name, sections, **options)`
+#### `Domain.add_shell(self, name, sections, check_surface=True, surface_tolerance=0.05, surface_ratio=0.02, **options)`
 
 ```text
 Add a :class:`Shell` through the named sections, in the given order.
+
+The lofted surface is then sampled and compared with the radii interpolated between
+the sections (see :func:`aneupy.validation.station_deviation`). A surface that leaves
+them by more than a quarter of the radius, which happens when sections are too sparse
+or uneven, is rejected. A deviation above both ``surface_tolerance`` and
+``surface_ratio`` times the radius gives a warning. The largest deviation is stored in
+:attr:`diagnostics`.
 
 Parameters
 ----------
@@ -48,8 +57,35 @@ name : str
     Shell name.
 sections : sequence of str
     Names of existing sections.
+check_surface : bool, optional
+    Compare the lofted surface with its sections.
+surface_tolerance : float, optional
+    Deviation in mm admitted without a warning.
+surface_ratio : float, optional
+    Deviation relative to the radius admitted without a warning.
 **options
     Options of :class:`Shell`.
+```
+
+#### `Domain.add_shell_through_rings(self, name, rings, precision=1e-05, caps=(True, True))`
+
+```text
+Add an open surface lofted through closed rings of points, such as offset curves.
+
+Each ring becomes a closed interpolating B-spline curve, and the surface passes through
+all of them. The first and last rings, where ``caps`` asks for a cap, must be planar;
+their planar faces become the caps of the surface.
+
+Parameters
+----------
+name : str
+    Shell name.
+rings : array_like, shape (n, m, 3)
+    ``n`` rings of ``m`` points each, in axial order, all starting on the same side.
+precision : float, optional
+    3D precision of ``MakeThruSections``.
+caps : tuple of bool, optional
+    Whether to build the cap of the first and of the last ring.
 ```
 
 #### `Domain.add_solid_from_shell(self, name, shell, folder=False)`
@@ -58,16 +94,141 @@ sections : sequence of str
 Add a solid bounded by the named closed shell, and check its volume against its sections.
 ```
 
+#### `Domain.add_solid_from_faces(self, name, shells, cap_sections=(), expected_volume=None, folder=False, sewing_precision=0.0001)`
+
+```text
+Add a solid bounded by the surfaces of open shells and the discs of end sections.
+
+Solids built from the same open shell share that surface exactly, so a fluid domain
+and a thrombus, for example, meet without overlap or gap.
+
+Parameters
+----------
+name : str
+    Solid name.
+shells : sequence of str
+    Names of open shells (built with ``closed=False``) that form the lateral surface.
+cap_sections : sequence of str or "own", optional
+    Names of sections whose discs close the ends, or ``"own"`` for the first end face of
+    the first shell and the last end face of the last shell, for shells built with
+    :meth:`add_shell_through_rings`.
+expected_volume : float, optional
+    Volume in cubic millimetres that the solid must have, within the tolerance of
+    :func:`aneupy.validation.check_loft_volume`.
+folder : bool, optional
+    If true, group the entity in a folder of the study.
+sewing_precision : float, optional
+    Sewing tolerance.
+```
+
 #### `Domain.add_solid_from_cut(self, name, solids, folder=False)`
 
 ```text
-Add the Boolean difference ``solids[0] - solids[1]``, and check that material remains.
+Add the Boolean difference ``solids[0] - solids[1]``.
+
+The second solid must lie inside the first one. The cut is rejected if it leaves no
+material, if it leaves more than one solid, or if it removes less than the volume of
+the second solid, which happens when the two boundaries cross.
+```
+
+#### `Domain.add_solid_from_offset(self, name, solid, distance, folder=False, sewing_precision=0.0001)`
+
+```text
+Add the solid bounded by a normal offset of the lateral surface of another solid.
+
+Every point of the lateral surface of ``solid`` moves by ``distance`` along its outward
+normal; the two planar ends are closed again with planar caps. A layer of uniform
+thickness is then the cut of this solid and ``solid``. The ends of ``solid`` must meet
+its lateral surface at right angles, as in the straight necks of idealized models, so
+that the offset boundaries stay in the end planes.
+
+Parameters
+----------
+name : str
+    Name of the new solid.
+solid : str
+    Name of the solid whose lateral surface is offset.
+distance : float
+    Offset distance in mm, positive outwards.
+folder : bool, optional
+    If true, group the entity in a folder of the study.
+sewing_precision : float, optional
+    Sewing tolerance of the caps.
+
+Raises
+------
+GeometryError
+    If the offset fails, its boundary is not two planar closed curves, or the distance
+    between the two surfaces differs from ``distance``.
 ```
 
 #### `Domain.solid_volume(self, name)`
 
 ```text
 Return the volume of a solid in cubic millimetres.
+```
+
+#### `Domain.add_solid_between(self, name, outer, inner, folder=False, sewing_precision=0.0001)`
+
+```text
+Add the layer between two nested solids, without a Boolean operation.
+
+The layer is bounded by the lateral faces of both solids and by two planar rings
+between their end caps, so it shares its inner surface exactly with ``inner`` and its
+outer surface with ``outer``. Both solids need lateral faces and two caps in the same
+order, as built by :meth:`add_solid_from_shell`, :meth:`add_solid_from_faces` and
+:meth:`add_solid_from_offset`.
+
+Raises
+------
+GeometryError
+    If the layer is not one solid with the volume ``V(outer) - V(inner)``, which means
+    that the two surfaces cross.
+```
+
+#### `Domain.lateral_faces(self, solid)`
+
+```text
+Return the faces of the lateral surface of a solid.
+
+For solids built from shells or offsets these are the faces they were built from. For
+other solids, the face of largest area is returned.
+```
+
+#### `Domain.lateral_surface(self, solid, sewing_precision=0.0001)`
+
+```text
+Return the lateral surface of a solid as one face, or as a sewn shell of its faces.
+```
+
+#### `Domain.surface_gap(self, inner, outer, n_along=60, n_around=12)`
+
+```text
+Return the local thickness between the lateral surfaces of two nested solids.
+
+The smallest and largest distances in mm are measured from points sampled on ``inner``
+to the surface of ``outer``.
+
+This is the local thickness between two nested surfaces. Crossing surfaces are detected
+by the checks of :meth:`add_solid_from_cut`.
+```
+
+#### `Domain.sample_surface(self, solid, n_along=200, n_around=16)`
+
+```text
+Return points of the lateral surface of a solid on a uniform parameter grid.
+
+Parameters
+----------
+solid : str
+    Solid name.
+n_along, n_around : int, optional
+    Number of parameter values along the vessel, shared among the faces, and around it.
+
+Returns
+-------
+list of list of float
+    Point coordinates in mm.
 ```
 
 #### `Domain.export_iges(self, solid, file)`
@@ -219,6 +380,19 @@ sewing_precision : float, optional
     Sewing tolerance of the end caps.
 ```
 
+### class `RingShell`
+
+```text
+An open surface lofted through rings of points, with planar caps at its ends.
+
+Attributes
+----------
+face : GEOM object
+    The lofted surface.
+caps : list of GEOM object
+    Planar faces of the first and last rings.
+```
+
 ### class `Solid`
 
 ```text
@@ -232,6 +406,8 @@ solid : GEOM object
     The solid geometry.
 folder : bool, optional
     If true, group the entity in a folder of the study.
+lateral, caps : list of GEOM object, optional
+    Faces of the lateral surface and planar end caps, when the solid was built from them.
 ```
 
 ## `aneupy.pipelines`
@@ -268,6 +444,9 @@ x_axes, y_axes : array_like, shape (n, 3), optional
 ```text
 Add sections, a closed shell and a solid through the given stations.
 
+The lofted surface is compared with the stations when the shell is built (see
+:meth:`aneupy.geometry.Domain.add_shell`).
+
 Parameters
 ----------
 domain : aneupy.geometry.Domain
@@ -277,7 +456,8 @@ name : str
 stations : sequence of Station
     Cross-sections in axial order.
 **shell_options
-    Options of :class:`aneupy.geometry.Shell`.
+    Options of :meth:`aneupy.geometry.Domain.add_shell` and :class:`aneupy.geometry.Shell`,
+    for example ``surface_tolerance``.
 
 Returns
 -------
@@ -288,7 +468,14 @@ str
 ### `add_layered_solids(domain, inner_name, inner_stations, layers, **shell_options)`
 
 ```text
-Build an inner solid and the concentric layers around it.
+Build an inner solid and the layers around it, each lofted through its own stations.
+
+Each layer is the cut of its outer solid and the previous boundary. Before each cut, the
+local thickness between the two surfaces is measured, and the cut is rejected if the
+surfaces cross anywhere, also between stations (see
+:meth:`aneupy.geometry.Domain.add_solid_from_cut`). The
+thickness of these layers is prescribed in the section planes; use
+:func:`add_offset_layers` for layers of uniform normal thickness.
 
 Parameters
 ----------
@@ -302,7 +489,7 @@ layers : sequence of tuple
     ``(layer_name, outer_stations)`` from the inside outwards. Each layer is the solid
     between its outer stations and the previous boundary.
 **shell_options
-    Options of :class:`aneupy.geometry.Shell`.
+    Options of :func:`add_lofted_solid` and of :class:`aneupy.geometry.Shell`.
 
 Returns
 -------
@@ -310,10 +497,63 @@ list of str
     Names of the inner solid and of every layer, from the inside outwards.
 ```
 
-### `build_idealized_model(domain, parameters, **shell_options)`
+### `add_offset_layers(domain, inner_name, layers, rings=None, distance_to_inner=None, tolerance=0.01)`
 
 ```text
-Build the fluid domain and the wall layers of an idealized aneurysm.
+Add layers of uniform normal thickness around a solid.
+
+Each layer boundary is the normal offset of the lateral surface of ``inner_name`` by the
+accumulated thickness, so the thickness of every layer, measured along the surface
+normal, equals its nominal value everywhere, including where the surface is inclined or
+asymmetric. Each layer shares its inner surface with the previous boundary, so adjacent
+layers meet without gap or overlap.
+
+Two constructions are available. With ``rings``, the offset surface is lofted through
+rings of exactly offset points (a B-spline surface, as the other surfaces of the model).
+Without it, GEOM's ``MakeOffset`` builds an offset surface; the ends of ``inner_name``
+must then be perpendicular to its surface.
+
+Parameters
+----------
+domain : aneupy.geometry.Domain
+    Target domain.
+inner_name : str
+    Solid around which the layers are built.
+layers : sequence of tuple
+    ``(layer_name, thickness)`` from the inside outwards, with thickness in mm.
+rings : callable, optional
+    ``rings(distance)`` returns the offset rings at ``distance``: one array of shape
+    ``(n, m, 3)``, or a list of such arrays for a surface lofted in pieces that share their
+    end rings.
+distance_to_inner : callable, optional
+    ``distance_to_inner(points)`` returns the exact distance of points to the inner surface.
+    With ``rings``, it is used to check the thickness of each boundary.
+tolerance : float, optional
+    Admissible relative error of the measured thickness.
+
+Returns
+-------
+list of str
+    Names of the layers.
+```
+
+### `build_idealized_model(domain, parameters, surface_tolerance=0.02, **shell_options)`
+
+```text
+Build the fluid domain, the thrombus and the wall layers of an idealized aneurysm.
+
+Every surface is lofted in pieces split at the ends of the sac and, with a thrombus, at the
+ends of the thrombus. The necks are then exact cylinders, and each piece of the sac is lofted
+through a moderate number of sections, which avoids the ripples that a single loft through
+many sections can develop. Adjacent pieces share their boundary circles. The fluid domain and
+the thrombus share the lumen surface, and the fluid domain and the vessel share the other
+pieces, so the solids meet without overlap. The lofted surfaces are compared with the
+prescribed law between sections.
+
+The intima, media and adventitia are normal offsets of the vessel surface, lofted through
+rings of exactly offset points (at most 1 mm apart), so each layer has its nominal thickness
+everywhere; the thickness is verified on the built surfaces against the analytic vessel
+surface.
 
 Parameters
 ----------
@@ -321,17 +561,25 @@ domain : aneupy.geometry.Domain
     Target domain.
 parameters : IdealizedParameters
     Model parameters.
+surface_tolerance : float, optional
+    Deviation from the prescribed law, in mm, above which a warning is emitted.
 **shell_options
-    Options of :class:`aneupy.geometry.Shell`.
+    Options of :meth:`aneupy.geometry.Domain.add_shell`.
 
 Returns
 -------
 list of str
-    ``aneurysm_fluid``, ``aneurysm_intima_ILT``, ``media_solid`` and ``adventitia_solid``.
-    The intima and any thrombus form one solid.
+    ``aneurysm_fluid``, ``ilt_solid`` (only if there is a thrombus), ``intima_solid``,
+    ``media_solid`` and ``adventitia_solid``.
+
+Raises
+------
+GeometryError
+    If the wall is thicker than the smallest concave radius of curvature of the vessel
+    surface, where a normal offset would fold.
 ```
 
-### `prepare_image_derived_stations(centerline_points, wall_profile, lumen_profile, n_sections=None, centerline_cutoff=30.0, profile_cutoff=30.0, normal_mode='tangent', flip_profiles=False)`
+### `prepare_image_derived_stations(centerline_points, wall_profile, lumen_profile, n_sections=None, centerline_cutoff=30.0, profile_cutoff=30.0, normal_mode='tangent', flip_profiles=False, abscissa='scaled')`
 
 ```text
 Compute and check the cross-sections of an image-derived parametric model.
@@ -354,6 +602,13 @@ normal_mode : {"tangent", "z"}, optional
     Section normals follow the centerline tangent or the global Z axis.
 flip_profiles : bool, optional
     If true, the first abscissa corresponds to the last centerline point.
+abscissa : {"scaled", "arc_length"}, optional
+    Meaning of the first column of the area tables. ``"scaled"``: a position along the
+    vessel in any unit; the common range of both tables is mapped linearly onto the
+    whole centerline, and the scale factor (mm of arc length per unit) is reported in the
+    diagnostics. ``"arc_length"``: the arc length in mm along the centerline from its
+    first point (from its last point with ``flip_profiles``); positions are used as they
+    are, and the tables must lie within the centerline.
 
 Returns
 -------
@@ -407,6 +662,12 @@ Returns
 -------
 list of str
     Paths of the written files.
+
+Notes
+-----
+The directory also receives ``solids.json``, which lists the solid names in order (the
+fluid domain first) and the measured diagnostics of the domain. ``examples/mesh_gmsh.py``
+reads it.
 ```
 
 ## `aneupy.idealized`
@@ -443,13 +704,25 @@ x_shift, y_shift : float
 sac_fraction : float
     Aneurysm length as a fraction of ``length``.
 section_spacing : float
-    Axial distance between cross-sections in mm.
+    Largest axial distance between cross-sections in mm. The built surfaces are compared
+    with the prescribed law, and a coarse spacing gives a warning if they deviate.
+lumen_x_shift, lumen_y_shift : float
+    Offset in mm of the flow lumen from the vessel centre at the midsection, which makes
+    the thrombus eccentric. Its thickness then varies around the circumference between
+    ``ilt_thickness - e`` and ``ilt_thickness + e``, where ``e`` is the offset length.
+    Requires ``e < ilt_thickness``.
+sac_shape : {"c2", "cos2"}
+    Shape function of the sac, see :meth:`sac_weight`.
+ilt_end_weight : float
+    Value of the sac shape function at the two ends of the thrombus, between 0 and 1. See
+    :meth:`thrombus_weight`.
 
 Notes
 -----
-Radius, thrombus thickness and centre shift all follow the shape function of
+Radius, thrombus thickness and centre shifts all follow the shape function of
 :meth:`sac_weight`, so ``D_max``, ``L_AAA``, ``r`` and ``R`` hold exactly at the
-prescribed sections.
+prescribed sections. Wall layers are not defined at the sections: they are normal
+offsets of the vessel surface, so every layer has its nominal thickness everywhere.
 ```
 
 #### `IdealizedParameters.from_descriptors(cls, beta, gamma, chi, neck_diameter, sac_fraction=0.4, shift_angle=0.0, **layers)`
@@ -493,6 +766,12 @@ Number of cross-sections.
 Distance of the sac midsection centre from the Z axis in mm.
 ```
 
+#### `IdealizedParameters.lumen_shift(self)`
+
+```text
+Distance of the lumen centre from the vessel centre at the midsection in mm.
+```
+
 #### `IdealizedParameters.aneurysm_length(self)`
 
 ```text
@@ -517,13 +796,26 @@ Aspect ratio ``D_max / L_AAA``, with diameters measured on the vessel lumen.
 Dilation ``D_max / D_neck``, with diameters measured on the vessel lumen.
 ```
 
+#### `IdealizedParameters.has_thrombus(self)`
+
+```text
+Whether the model has an intraluminal thrombus.
+```
+
+#### `IdealizedParameters.thrombus_extent(self)`
+
+```text
+Return the axial positions in mm where the thrombus begins and ends.
+```
+
 #### `IdealizedParameters.axial_positions(self)`
 
 ```text
 Return the axial position of each cross-section in mm.
 
-Sections always fall on the sac ends and on the midsection, so ``L_AAA`` and ``D_max``
-hold exactly at the sections.
+Sections always fall on the sac ends, on the midsection and, with a thrombus, on its
+ends, so ``L_AAA`` and ``D_max`` hold exactly at the sections. Between these positions
+they are equally spaced, at most ``section_spacing`` apart.
 ```
 
 #### `IdealizedParameters.sac_weight(self, axial_position)`
@@ -531,15 +823,63 @@ hold exactly at the sections.
 ```text
 Return the sac shape function ``w(z)`` at the given axial positions.
 
-``w = cos^2(pi (z - z_c) / L_AAA)`` inside the sac and zero in the necks, where
-``z_c`` is the model mid-length. The function reaches 1 at the midsection and
-joins the necks with zero slope.
+With ``s = |z - z_c| / (L_AAA / 2)``, where ``z_c`` is the model mid-length, ``w`` is zero
+in the necks (``s >= 1``) and inside the sac it is
+
+* ``"c2"`` (default): ``w = (1 - s^2)^3``. Value, slope and curvature are continuous
+  where the sac joins the necks, so the curvature of the surface has no jump there.
+* ``"cos2"``: ``w = cos^2(pi s / 2)``, the law of version 1.1. Value and slope are
+  continuous, but the second derivative jumps at the ends of the sac.
+
+Both reach 1 at the midsection.
+```
+
+#### `IdealizedParameters.thrombus_weight(self, axial_position)`
+
+```text
+Return the thrombus shape function ``g(z)`` at the given axial positions.
+
+``g = (w - w_e) / (1 - w_e)`` where the sac weight ``w`` exceeds ``w_e =
+ilt_end_weight``, and zero elsewhere. The thrombus thickness is ``ilt_thickness * g``:
+it is ``ilt_thickness`` at the midsection and vanishes inside the sac, where it meets
+the vessel wall at a finite angle instead of tangentially. Outside the thrombus the
+lumen is the vessel surface itself.
+```
+
+#### `IdealizedParameters.wall_center_at(self, axial_position)`
+
+```text
+Return the centre of the vessel cross-section at the given axial positions, shape ``(n, 3)``.
+```
+
+#### `IdealizedParameters.wall_radius_at(self, axial_position)`
+
+```text
+Return the radius of the inner vessel wall at the given axial positions.
+```
+
+#### `IdealizedParameters.lumen_center_at(self, axial_position)`
+
+```text
+Return the centre of the flow lumen at the given axial positions, shape ``(n, 3)``.
+```
+
+#### `IdealizedParameters.lumen_radius_at(self, axial_position)`
+
+```text
+Return the flow lumen radius at the given axial positions, after any thrombus.
 ```
 
 #### `IdealizedParameters.centers(self)`
 
 ```text
-Return cross-section centres in mm, with shape ``(n, 3)``.
+Return vessel cross-section centres at the sections in mm, with shape ``(n, 3)``.
+```
+
+#### `IdealizedParameters.lumen_centers(self)`
+
+```text
+Return flow lumen centres at the sections in mm, with shape ``(n, 3)``.
 ```
 
 #### `IdealizedParameters.wall_inner_radii(self)`
@@ -552,6 +892,56 @@ Return the radius of the inner vessel wall at each cross-section, in mm.
 
 ```text
 Return the flow lumen radius at each cross-section in mm, after any thrombus.
+```
+
+#### `IdealizedParameters.total_wall_thickness(self)`
+
+```text
+Sum of the three layer thicknesses in mm.
+```
+
+#### `IdealizedParameters.min_concave_radius(self, samples=4001)`
+
+```text
+Return the smallest radius of curvature of the vessel surface where it is concave outwards.
+
+A normal offset larger than this radius folds onto itself. The value is evaluated on the
+meridians in the plane of the sac shift (and in the orthogonal plane), and it is infinite
+for a straight vessel.
+```
+
+#### `IdealizedParameters.offset_rings(self, distance, positions=None, points_per_ring=72)`
+
+```text
+Return rings of points of the normal offset of the vessel surface.
+
+Each point of the vessel surface at the given axial positions moves by ``distance``
+along the outward surface normal. The rings are not planar where the surface is
+inclined, because the normal has an axial component there.
+
+Parameters
+----------
+distance : float
+    Offset distance in mm.
+positions : array_like, optional
+    Axial positions of the rings. By default, :meth:`axial_positions`.
+points_per_ring : int, optional
+    Number of points on each ring, starting on the local X axis.
+
+Returns
+-------
+numpy.ndarray
+    Points with shape ``(n_rings, points_per_ring, 3)``.
+```
+
+#### `IdealizedParameters.distance_to_vessel_surface(self, points, iterations=30)`
+
+```text
+Return the exact distance from points to the analytic vessel surface, in mm.
+
+The closest surface point is found by Gauss-Newton iterations on the axial position and
+the angle, starting from the point's own axial position. It is used to verify the
+thickness of wall layers on the built CAD surfaces.
 ```
 
 #### `IdealizedParameters.to_dict(self)`
@@ -916,10 +1306,10 @@ list of tuple of int
     Pairs ``(i, j)`` with ``i < j``.
 ```
 
-### `check_cut_volume(result, first, second, name)`
+### `check_cut_volume(result, first, second, name, n_solids=1, tolerance=0.01)`
 
 ```text
-Check a Boolean difference, in which a layer normally encloses the removed solid.
+Check a Boolean difference, in which a layer encloses the removed solid.
 
 Parameters
 ----------
@@ -927,11 +1317,140 @@ result, first, second : float
     Volumes of ``first - second``, of ``first`` and of ``second``, in cubic millimetres.
 name : str
     Name of the resulting solid.
+n_solids : int, optional
+    Number of solids in the result.
+tolerance : float, optional
+    Admissible difference between ``result`` and ``first - second``, relative to
+    ``first - second``.
 
 Raises
 ------
 GeometryError
-    If the cut leaves no material, which means that the removed solid encloses the other.
+    If the cut leaves no material, if it leaves several solids, or if it does not remove
+    the whole second solid. The last two happen when the boundaries cross, for example
+    between sections, and the exported layer would then still contain part of the lumen.
+```
+
+### `check_surface_gap(gap, inner, outer, minimum=0.001)`
+
+```text
+Raise :class:`GeometryError` if two nested surfaces touch or cross.
+
+Parameters
+----------
+gap : float
+    Smallest distance between the surfaces in mm.
+inner, outer : str
+    Names used in the message.
+minimum : float, optional
+    Smallest admissible gap in mm.
+```
+
+### `check_offset_solid(volume, source_volume, lateral_area, distance, thickness_range, name, tolerance=0.001)`
+
+```text
+Check a solid bounded by a normal offset of the lateral surface of another solid.
+
+Parameters
+----------
+volume, source_volume : float
+    Volumes of the offset solid and of the original one, in cubic millimetres.
+lateral_area : float
+    Area of the original lateral surface in square millimetres.
+distance : float
+    Offset distance in mm.
+thickness_range : tuple of float
+    Smallest and largest distance from points of the offset surface to the original one, in mm.
+name : str
+    Name used in messages.
+tolerance : float, optional
+    Admissible relative difference between ``gap`` and ``distance``.
+
+Raises
+------
+GeometryError
+    If the surfaces are not ``distance`` apart everywhere, or the added volume is far from
+    ``lateral_area * distance``, which means that the offset folded or failed.
+```
+
+### `check_offset_thickness(measured, distance, name, tolerance=0.01)`
+
+```text
+Check the distance of an offset surface from its source, measured at sample points.
+
+Parameters
+----------
+measured : array_like
+    Distances in mm from points of the offset surface to the source surface.
+distance : float
+    Nominal offset distance in mm.
+name : str
+    Name used in messages.
+tolerance : float, optional
+    Admissible relative error.
+
+Raises
+------
+GeometryError
+    If any distance departs from ``distance`` by more than ``tolerance`` of it.
+```
+
+### `station_deviation(points, centers, normals, radii)`
+
+```text
+Return the radial deviation of surface points from the radii interpolated between sections.
+
+Each point is located between two consecutive section planes. The reference centre,
+normal and radius are interpolated there with monotone cubic (PCHIP) interpolants of the
+section values, which do not overshoot, and the deviation is the distance of the point
+from the reference axis minus the reference radius.
+
+Parameters
+----------
+points : array_like, shape (m, 3)
+    Points on the lofted surface.
+centers, normals : array_like, shape (n, 3)
+    Section centres and unit normals, in order.
+radii : array_like, shape (n,)
+    Section radii.
+
+Returns
+-------
+tuple of numpy.ndarray
+    Deviation in mm and reference radius at each point. Points outside the first and the
+    last planes get NaN.
+```
+
+### `check_surface_deviation(deviation, reference, name, warn_tolerance, error_ratio=0.25, what='its sections', warn_ratio=0.0)`
+
+```text
+Check how far a built surface departs from its intended shape.
+
+Parameters
+----------
+deviation, reference : array_like
+    Radial deviation and intended radius in mm at sample points (NaN entries are ignored).
+name : str
+    Name used in messages.
+warn_tolerance : float
+    Deviation in mm above which a warning is emitted.
+error_ratio : float, optional
+    Deviation, relative to the intended radius, above which the surface is rejected.
+what : str, optional
+    Description of the intended shape, used in messages.
+warn_ratio : float, optional
+    Deviation relative to the intended radius that is admitted without a warning when it
+    exceeds ``warn_tolerance``.
+
+Returns
+-------
+float
+    The largest absolute deviation in mm.
+
+Raises
+------
+GeometryError
+    If the surface leaves the intended radius by more than ``error_ratio`` of it.
 ```
 
 ### `check_sections_do_not_intersect(centers, normals, radii, name='section')`

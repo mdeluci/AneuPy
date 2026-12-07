@@ -27,6 +27,7 @@ finite element analysis (FEA), computational fluid dynamics (CFD) and fluid-stru
 - [Idealized models](#idealized-models)
 - [Image-derived parametric models](#image-derived-parametric-models)
 - [Output](#output)
+- [Meshing and simulation](#meshing-and-simulation)
 - [Checks and limits](#checks-and-limits)
 - [Building your own pipeline](#building-your-own-pipeline)
 - [Repository layout](#repository-layout)
@@ -46,11 +47,13 @@ example in sensitivity analyses, parametric studies or the verification of solve
 
 Both kinds of model can include:
 
-- A multilayer arterial wall (intima, media and adventitia in idealized models).
-- An intraluminal thrombus (ILT) of prescribed thickness.
+- A multilayer arterial wall (intima, media and adventitia in idealized models), each layer with its nominal
+  thickness measured along the surface normal.
+- An intraluminal thrombus (ILT) of prescribed thickness, as a separate solid, optionally eccentric.
 - Asymmetric sacs, by shifting the centre of the dilated section.
-- Automatic geometric checks that stop or warn before an invalid solid is produced.
-- Export to STEP, IGES, STL, VTK and BREP, ready for meshing.
+- Automatic geometric checks that stop or warn before an invalid solid is produced, including between sections.
+- Export to STEP, IGES, STL, VTK and BREP, and a scripted path to a conformal Gmsh mesh with named regions and
+  boundaries (see [Meshing and simulation](#meshing-and-simulation)).
 
 > [!IMPORTANT]
 > **AneuPy is not a patient-specific modelling tool.** Circular sections keep the measured area but not the
@@ -104,14 +107,31 @@ thrombus (ILT). (E) Cut view of (C) with a 6 mm ILT. All models have a 10 mm nec
 the non-dilated lumen.
 </sub></p>
 
-The radius, thrombus thickness and centre shift follow one shape function, with `zc` the model mid-length:
+The radius and the centre shift follow one shape function. With `s = |z - zc| / (LAAA / 2)` and `zc` the
+model mid-length:
 
 ```text
-w(z) = cos^2(pi (z - zc) / LAAA)   inside the sac, and 0 in the necks
+w = (1 - s^2)^3        inside the sac (s < 1), and 0 in the necks         (sac_shape = "c2", default)
+w = cos^2(pi s / 2)    the law of version 1.1                              (sac_shape = "cos2")
 ```
 
-`w` is 1 at the midsection and falls smoothly to 0 where the sac meets the necks, so the radius, thrombus
-and centre shift all vary continuously and without kinks.
+`w` is 1 at the midsection. With the default law, value, slope and curvature of the surface are continuous where
+the sac meets the necks; with `cos2` the curvature jumps there, which makes the hoop membrane stress jump.
+
+**Thrombus.** The thrombus thickness is `ilt_thickness * g` with `g = (w - w_e) / (1 - w_e)` where `w > w_e`
+(`w_e = ilt_end_weight`, 0.05 by default) and zero elsewhere. The thrombus therefore ends inside the sac and
+meets the vessel wall at a finite angle, which keeps it meshable. `lumen_x_shift` and `lumen_y_shift` move the
+lumen off-centre by `e`, so the thrombus thickness varies around the vessel between `ilt_thickness - e` and
+`ilt_thickness + e`.
+
+**Wall layers.** The intima, media and adventitia are normal offsets of the vessel surface: every point moves
+along the surface normal by the accumulated layer thickness. Each layer therefore has its nominal thickness
+everywhere, on the anterior and posterior sides of an asymmetric sac alike, so asymmetry and wall thickness can be
+varied independently. The thickness is checked on the built surfaces. (Version 1.1 added the thickness to the
+section radius, which thinned the layers where the surface is inclined: a 0.5 mm intima measured 0.31 to 0.43 mm.)
+
+**Accuracy.** The lofted surfaces are compared with the law between sections; with the default spacing of 1 mm
+they deviate by less than 0.001 mm on the models of the figure. A warning is given above 0.02 mm.
 
 ### Parameters
 
@@ -124,7 +144,10 @@ and centre shift all vary continuously and without kinks.
 | `ilt_thickness` | Thrombus thickness at the midsection |
 | `x_shift`, `y_shift` | Offset of the midsection centre from the Z axis |
 | `sac_fraction` | `LAAA / length` |
-| `section_spacing` | Axial distance between sections (5 mm by default) |
+| `section_spacing` | Largest axial distance between sections (1 mm by default) |
+| `lumen_x_shift`, `lumen_y_shift` | Offset of the lumen from the vessel centre at the midsection (eccentric thrombus) |
+| `sac_shape` | `"c2"` (default) or `"cos2"` (version 1.1) |
+| `ilt_end_weight` | Value of `w` at the ends of the thrombus (0.05 by default) |
 
 Setting `radius_dilated` equal to `radius_nondilated` gives a healthy aorta. Increasing it gives a fusiform
 aneurysm, and adding `x_shift` or `y_shift` makes the sac asymmetric (saccular).
@@ -152,7 +175,7 @@ can be overridden with a flag:
 ./run_in_salome.sh aneupy_cli.py idealized --config params_idealized_automatic.json --x_shift 0 --output-dir output
 ```
 
-The intima and any thrombus form one solid, `aneurysm_intima_ILT`.
+`examples/params_idealized_thrombus.json` describes a saccular aneurysm with an eccentric thrombus.
 
 ## Image-derived parametric models
 
@@ -170,15 +193,37 @@ surfaces become solids.
 | File | Columns | Separator |
 | --- | --- | --- |
 | Centerline | X, Y, Z in mm, ordered along the vessel | Commas and/or whitespace |
-| Wall area | Axial position, area in mm2 enclosed by the outer wall | Commas and/or whitespace |
-| Lumen area | Axial position, lumen area in mm2 | Commas and/or whitespace |
+| Wall area | Position along the vessel, area in mm2 enclosed by the outer wall | Commas and/or whitespace |
+| Lumen area | Position along the vessel, lumen area in mm2 | Commas and/or whitespace |
+
+**Position along the vessel.** How the first column is placed on the centerline is set by `abscissa`:
+
+- `"scaled"` (default): the position may be in any unit, for example read from a published plot. The common
+  range of the wall and lumen tables is mapped linearly onto the whole centerline, first position to first
+  centerline point (or to the last with `flip_profiles`). The scale factor, in mm of arc length per unit, is
+  reported as `profile_scale_factor_mm_per_unit`.
+- `"arc_length"`: the position is the arc length in mm from the first centerline point, as measured by the
+  *Cross-Section Analysis* of SlicerVMTK. It is used as it is.
 
 AneuPy does not process images. A segmentation of lumen and outer wall is needed first. With
 [3D Slicer](https://www.slicer.org/) and its
 [SlicerVMTK extension](https://github.com/vmtk/SlicerExtension-VMTK), the *Extract Centerline* module provides
 the centerline and the *Cross-Section Analysis* module measures the area along it. VMTK offers the same
-operations from its own tools. The sample files in `examples/data` have this format; please see the article
-for their source.
+operations from its own tools.
+
+### Sample data
+
+The files in `examples/data` illustrate the method; they are not the data of a patient.
+
+| Example | Files | Source | Positions | Centerline | Scale factor |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `centerline1.txt`, `Wall_Area.txt`, `Lumen_Area.txt` | SOURCE_1 | -0.1 to 81.4 | 111.9 mm | 1.38 mm per unit |
+| 2 | `centerline2.txt`, `Wall_Area2.txt`, `Lumen_Area2.txt` | SOURCE_2 | -49.8 to 94.6 | 238.0 mm | 1.65 mm per unit |
+
+Both use `abscissa = "scaled"`: the published positions do not cover the whole length of the centerline, so the
+measured profiles are stretched along it by the factors above. The models are therefore parametric
+illustrations, with realistic diameters and wall-and-thrombus thicknesses, and not reconstructions of the
+published cases.
 
 ### Processing
 
@@ -219,15 +264,55 @@ lumen, the wall and ILT, and the centerline (dash-dotted).
 
 | Model | Solids |
 | --- | --- |
-| Idealized | One solid per wall layer; the intima and any thrombus form `aneurysm_intima_ILT` |
+| Idealized | `aneurysm_fluid`, `ilt_solid` (with a thrombus), `intima_solid`, `media_solid`, `adventitia_solid` |
 | Image-derived | `lumen` and `wall_ilt` (wall and thrombus together) |
 
 Each solid is exported as a separate file in STEP, IGES, STL, VTK or BREP format. STEP and IGES carry the
-physical size; STL, VTK and BREP store millimetres without units.
+physical size; STL, VTK and BREP store millimetres without units. `export_solids` also writes `solids.json`,
+with the solid names in order and the measured diagnostics (surface deviation, layer thickness).
 
-Solids are exported separately, so the interfaces between layers coincide geometrically but do not share a mesh.
-For a conformal mesh, partition or fragment the solids in the mesher (for example with *Partition* in SALOME's
-GEOM module or *BooleanFragments* in Gmsh).
+Adjacent solids share their interface surface exactly. Solids are exported separately, so their meshes become
+conformal only after the solids are fragmented in the mesher, which `examples/mesh_gmsh.py` does.
+
+## Meshing and simulation
+
+`examples/mesh_gmsh.py` turns an exported model into a conformal tetrahedral mesh with Gmsh (`pip install gmsh`;
+SALOME is not needed for this step). The solids are fragmented together, so adjacent regions share the nodes and
+triangles of their interface, and the script checks this for every interface. Every solid becomes a named
+physical volume, and every boundary a named physical surface:
+
+| Physical group | Meaning |
+| --- | --- |
+| `aneurysm_fluid`, `ilt_solid`, `intima_solid`, ... | One volume per solid (material region) |
+| `inlet`, `outlet` | Ends of the fluid domain |
+| `wall_end_1`, `wall_end_2` | Ends of all the solid layers |
+| `<a>__<b>` | Interface between solids `a` and `b`, for example `aneurysm_fluid__intima_solid` (lumen surface) |
+| `outer_wall` | Outer surface of the adventitia |
+
+```bash
+./run_in_salome.sh idealized_automatic.py params_idealized_thrombus.json
+python mesh_gmsh.py output/idealized_automatic --size 1.0 --wall-size 0.5
+```
+
+The element size must be set explicitly: Gmsh's default size, derived from the size of the model, is far
+larger than the layers (0.3 to 0.7 mm) and fails on most solids. Settings used in the article:
+
+| Setting | Value |
+| --- | --- |
+| `--size` (largest element) | 1.0 to 1.5 mm |
+| `--wall-size` (on the surfaces of the solid layers, graded to `--size` over 4 elements) | 0.5 mm |
+| `--curvature-points` (elements per 2 pi of curvature) | 24 |
+| Algorithms | Frontal-Delaunay (2D), Delaunay (3D), with optimization |
+| `--order` | 1, or 2 for quadratic tetrahedra |
+
+The mesh is written as `mesh.msh` (Gmsh 4.1, readable by most solvers and by `meshio`) and as `mesh.npz`
+(nodes, tetrahedra with region ids, boundary triangles with group ids). `mesh_report.json` lists the settings,
+the number of elements and the element quality of each region.
+
+`examples/solve_pressurized_wall.py` solves a pressurized, linear-elastic wall on that mesh with scikit-fem
+(`pip install scikit-fem`), using the named groups for the pressure (lumen surface) and the end conditions. It is
+a check of the geometry-to-solver path, not a model of aneurysm mechanics: on a healthy, three-layer wall its hoop
+stress agrees with the exact solution of a pressurized layered cylinder.
 
 ## Checks and limits
 
@@ -238,9 +323,13 @@ AneuPy stops with a `GeometryError`, or warns with a `GeometryWarning`, when the
 | Tight bends (image-derived models) | `curvature x radius < 1` along the centerline | Error, with a warning above 0.8 |
 | Folded sections (all shells) | Discs of different sections must not intersect | Error |
 | Section order (all shells) | Sections must advance monotonically along their normals | Error |
-| Crossing boundaries (image-derived and idealized models) | Lumen inside the outer wall at every section | Error, with a warning below 0.1 mm |
+| Surface between sections (all shells) | Sampled surface against the radii interpolated between sections (monotone cubic) | Error above 25% of the radius; warning above 0.05 mm and 2% |
+| Prescribed law (idealized models) | Sampled lumen and vessel surfaces against the law | Warning above 0.02 mm |
+| Crossing boundaries (all nested solids) | Lumen inside the outer wall at every section | Error, with a warning below 0.1 mm |
 | Failed surface fit (all solids from shells) | Solid volume against the volume implied by the sections | Warning above 1%, error above 5% |
-| Boolean cuts (all cuts) | Material must remain, and the removed solid should lie inside the other | Error, or a warning |
+| Cuts and layers (all) | One solid, with material, and the volume of the outer solid minus the inner one (within 1%); otherwise the boundaries cross between sections | Error |
+| Layer thickness (idealized models) | Distance of sampled points of each offset surface to the analytic vessel surface | Error above 1% |
+| Wall curvature (idealized models) | Total wall thickness below the smallest concave radius of curvature of the vessel | Error |
 | Malformed tables | Columns and numbers (file and line); positive areas (file and row); sorted positions | Error or warning |
 | Non-circular sections | Not supported: inputs provide only an area for each position | Not expressible |
 
@@ -250,13 +339,15 @@ AneuPy stops with a `GeometryError`, or warns with a `GeometryWarning`, when the
 | --- | --- |
 | Tight bends or folded sections | Increase `centerline_cutoff`, or reduce `n_sections` so sections are further apart |
 | Crossing boundaries | Increase `profile_cutoff`, or check that the wall and lumen files belong to the same vessel and orientation (`flip_profiles`) |
-| Failed surface fit | Increase `n_sections` (or reduce `section_spacing`) so the surface follows the sections more closely |
+| Failed surface fit, or surface departs from the sections | Increase `n_sections` (or reduce `section_spacing`) so the surface follows the sections more closely |
+| A cut removes the wrong volume | The two boundaries cross between sections: add sections, or keep the thickness between them constant |
 | Malformed tables | Open the reported file at the reported line and check the column count, separators and units |
 
 ## Building your own pipeline
 
 The ready-made builders are short functions over reusable blocks. `add_lofted_solid` turns a list of `Station`
-into a solid, and `add_layered_solids` adds concentric layers. `examples/custom_pipeline.py` runs an asymmetry
+into a solid, `add_layered_solids` adds layers lofted through their own sections, and `add_offset_layers` adds
+layers of uniform normal thickness. `examples/custom_pipeline.py` runs an asymmetry
 sweep with a user-defined two-layer wall. See [the API reference](docs/api.md).
 
 ## Repository layout
@@ -267,24 +358,42 @@ AneuPy/
 ├── docs/api.md          API reference
 ├── examples/
 │   ├── run_in_salome.sh     Runs a script with SALOME's Python
-│   ├── idealized_automatic.py
+│   ├── idealized_automatic.py, idealized_manual.py, image_derived.py
 │   ├── aneupy_cli.py        Command-line interface
 │   ├── custom_pipeline.py   Asymmetry sweep with a user-defined wall
+│   ├── mesh_gmsh.py         Conformal mesh with named regions and boundaries (Gmsh)
+│   ├── solve_pressurized_wall.py   Linear-elastic check of the mesh (scikit-fem)
+│   ├── listings/            The code listings of the article, run by the tests
 │   └── data/                Sample centerline and area files
 ├── figures/             Figures used in this README
-├── tools/salome_shim/   OpenCASCADE implementation of GEOM operations, for tests
+├── tools/
+│   ├── salome_shim/         OpenCASCADE implementation of GEOM operations, for tests
+│   ├── salome_checks.py     Main geometric checks, runnable in SALOME
+│   ├── make_paper_figures.py    Figures of the article
+│   ├── smoothing_table.py       Table of smoothing effects of the article
+│   └── verify_revision.py       Checks of the geometry, the mesh and the solution, with figures
 └── LICENSE.txt
 ```
 
 ## Tests
 
 ```bash
-pip install -e .[test] "cadquery-ocp<8"
+pip install -e .[test,mesh] "cadquery-ocp<8"
 pytest
 ```
 
 Tests run without SALOME: `tools/salome_shim` implements the GEOM operations used by AneuPy with OpenCASCADE.
-The shim is a verification instrument. Please confirm final geometries in SALOME.
+They cover the examples and the listings of the article as printed, the geometric checks, the meshing example
+(conformity of every interface) and the solver example (against the Lamé solution). The continuous integration
+fails if any test fails or is skipped.
+
+The shim is a verification instrument. `tools/salome_checks.py` uses only AneuPy's API, so the same checks run
+with the real GEOM module:
+
+```bash
+cd examples
+./run_in_salome.sh ../tools/salome_checks.py salome_checks.json
+```
 
 ## Citing AneuPy
 

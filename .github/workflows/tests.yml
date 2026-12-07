@@ -4,6 +4,7 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.9", "3.12"]
     steps:
@@ -11,6 +12,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e .[test] "cadquery-ocp<8" ruff
-      - run: ruff check aneupy
-      - run: pytest
+      - name: Install
+        run: pip install -e .[test,mesh] "cadquery-ocp<8" ruff
+      - name: Lint
+        run: ruff check src tests examples tools
+      - name: Tests (geometry on the OpenCASCADE shim, meshing with Gmsh, solving with scikit-fem)
+        # The job fails if a test fails or is skipped, so that every test really runs.
+        run: |
+          pytest -ra | tee pytest.log
+          ! grep -q "SKIPPED" pytest.log
