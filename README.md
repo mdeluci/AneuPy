@@ -336,10 +336,36 @@ each layer, the distance of each layer boundary from its nominal offset, the cho
 elements on the curved surface (about `wall_size^2 / (8 R)`), the elements with non-positive volume, and the
 conformity of every interface (each interface triangle must be a face of one element on each side).
 
-`examples/solve_pressurized_wall.py` solves a pressurized, linear-elastic wall on that mesh with scikit-fem
-(`pip install scikit-fem`), using the named groups for the pressure (lumen surface) and the end conditions. It is
-a check of the geometry-to-solver path, not a model of aneurysm mechanics: on a healthy, three-layer wall its hoop
-stress agrees with the exact solution of a pressurized layered cylinder.
+### Hyperelastic solve with FEniCSx
+
+`examples/solve_hyperelastic_fenicsx.py` takes the mesh straight into FEniCSx (dolfinx) and solves a pressurized,
+hyperelastic model. Each solid receives the material of its physical volume:
+
+| Solid | Model | Parameters |
+| --- | --- | --- |
+| `intima_solid`, `media_solid`, `adventitia_solid` | Holzapfel-Gasser-Ogden, two dispersed fiber families at +-phi from the circumferential direction | Weisbecker et al. (2012), as in de Lucio et al. (2021) |
+| `ilt_solid` | W = c1 (I1 - 3) + c2 (I1 - 3)^2 | luminal thrombus, Wang et al. (2001) |
+
+The fibers lie in the tangent plane of the analytic vessel surface. A follower pressure acts on the lumen groups
+(`aneurysm_fluid__*`), the wall ends (`wall_end_1`, `wall_end_2`) slide in their planes, and the pressure is
+applied in load steps solved with Newton's method. Results are written as XDMF for ParaView (displacement,
+Cauchy stress, maximum principal and hoop stress, region, J) with a JSON summary. FEniCSx is installed with conda:
+
+```bash
+conda create -n aneupy-fenics -c conda-forge fenics-dolfinx mpich
+python -m aneupy mesh output/idealized_automatic --size 2.0 --wall-size 1.0 --wall-elements tetra
+mpirun -n 8 python examples/solve_hyperelastic_fenicsx.py output/idealized_automatic/mesh.npz --pressure 0.016
+```
+
+For the model of the article's Fig. 3E (279,875 tetrahedra, 3 elements across each layer, linear elements), 16 kPa
+are reached in 6 load steps of 4 to 5 Newton iterations each, in about 18 minutes on 8 cores. With
+`--material neo-hookean --lame` and a small pressure, the same script compares the hoop stress of a healthy model
+with the exact solution of a pressurized layered cylinder in plane strain, which checks the regions, groups and
+loads. The example demonstrates the path from AneuPy to a solver; the material parameters come from the
+literature, and residual stresses and patient data are not included.
+
+`examples/solve_pressurized_wall.py` is a smaller, linear-elastic check of the same path with scikit-fem
+(`pip install scikit-fem`); the test suite runs it against the layered-cylinder solution.
 
 ## Checks and limits
 
@@ -389,13 +415,15 @@ AneuPy/
 │   ├── aneupy_cli.py        Command-line interface
 │   ├── custom_pipeline.py   Asymmetry sweep with a user-defined wall
 │   ├── mesh_gmsh.py         Same as python -m aneupy mesh
-│   ├── solve_pressurized_wall.py   Linear-elastic check of the mesh (scikit-fem)
+│   ├── solve_hyperelastic_fenicsx.py   Hyperelastic solve with FEniCSx (HGO wall, thrombus)
+│   ├── solve_pressurized_wall.py   Linear-elastic check of the mesh (scikit-fem, used by the tests)
 │   ├── listings/            The code listings of the article, run by the tests
 │   └── data/                Sample centerline and area files
 ├── figures/             Figures used in this README
 ├── tools/
 │   ├── salome_shim/         OpenCASCADE implementation of GEOM operations, for tests
 │   ├── salome_checks.py     Main geometric checks, runnable in SALOME
+│   ├── shim_checks.json     Report of salome_checks.py on the shim, for comparison
 │   ├── make_paper_figures.py    Figures of the article
 │   ├── smoothing_table.py       Table of smoothing effects of the article
 │   └── verify_revision.py       Checks of the geometry, the mesh and the solution, with figures
@@ -424,6 +452,9 @@ with the real GEOM module:
 cd examples
 ./run_in_salome.sh ../tools/salome_checks.py salome_checks.json
 ```
+
+`tools/shim_checks.json` is the report of the same script on the shim (`python ../tools/salome_checks.py
+../tools/shim_checks.json`), for comparison with the report obtained in SALOME.
 
 ## Citing AneuPy
 

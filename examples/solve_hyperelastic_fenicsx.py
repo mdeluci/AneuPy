@@ -9,7 +9,8 @@ the tangent plane of the analytic vessel surface at +-phi from the circumferenti
 Setup: the fluid domain is removed; a follower pressure acts on the lumen surface (the interfaces
 between ``aneurysm_fluid`` and the solids); the two wall ends slide in their planes (zero axial
 displacement); rigid motions in the end planes are removed at three nodes. Displacements are
-quadratic (P2). The pressure is applied in load steps, each solved with Newton's method.
+linear by default (``--degree 2`` for quadratic). The pressure is applied in load steps, each solved
+with Newton's method and a backtracking line search; the step grows when Newton converges quickly.
 
 ``--material neo-hookean`` replaces all materials with compressible neo-Hookean solids whose
 small-strain limit is the linear material of ``solve_pressurized_wall.py``; with ``--lame`` and a
@@ -20,9 +21,9 @@ the boundary groups and the loads.
 The mesh must be tetrahedral (``--wall-elements tetra``). Requires FEniCSx (dolfinx >= 0.8), for
 example ``conda create -n aneupy-fenics -c conda-forge fenics-dolfinx mpich``. Examples::
 
-    python solve_hyperelastic_fenicsx.py output/idealized_automatic/mesh.npz --pressure 0.016
-    mpirun -n 8 python solve_hyperelastic_fenicsx.py output/healthy/mesh.npz \\
-        --material neo-hookean --pressure 0.0001 --lame
+    mpirun -n 8 python solve_hyperelastic_fenicsx.py output/idealized_automatic/mesh.npz --pressure 0.016
+    python solve_hyperelastic_fenicsx.py output/healthy/mesh.npz --material neo-hookean \\
+        --pressure 0.0001 --steps 1 --lame
 
 Results are written as XDMF (displacement, Cauchy stress, maximum principal stress, hoop stress,
 region and J) for ParaView, with a JSON summary.
@@ -84,7 +85,8 @@ def parse_arguments(argv=None):
                         help="HGO wall and Wang thrombus (default), or the neo-Hookean check material")
     parser.add_argument("--bulk-wall", type=float, default=BULK_WALL, help="bulk modulus of the wall, MPa")
     parser.add_argument("--bulk-ilt", type=float, default=BULK_ILT, help="bulk modulus of the thrombus, MPa")
-    parser.add_argument("--degree", type=int, default=2, choices=(1, 2), help="displacement degree (default 2)")
+    parser.add_argument("--degree", type=int, default=1, choices=(1, 2),
+                        help="displacement degree: linear (default) or quadratic tetrahedra")
     parser.add_argument("--linear-solver", default="mumps", choices=("mumps", "gamg"),
                         help="direct LU with MUMPS (default) or GMRES with algebraic multigrid (large models)")
     parser.add_argument("--lame", action="store_true",
@@ -92,6 +94,7 @@ def parse_arguments(argv=None):
     parser.add_argument("--axis-center", type=float, nargs=2, default=(0.0, 0.0),
                         help="X Y of the vessel axis, for the hoop stress of non-idealized models")
     parser.add_argument("--output", default=None, help="output folder (default: next to the mesh)")
+    parser.add_argument("--quiet", action="store_true", help="do not print the Newton iterations")
     return parser.parse_args(argv)
 
 
@@ -202,7 +205,7 @@ def material_fields(names, cell_region, arguments):
         if not cells.any():
             continue
         if arguments.material == "neo-hookean":
-            young = YOUNG.get(name, 1.0)
+            young = YOUNG.get(name, 1.0)  # small-strain limit: E and nu of the linear example
             fields["mu"][cells] = young / (2.0 * (1.0 + POISSON))
             fields["bulk"][cells] = young / (3.0 * (1.0 - 2.0 * POISSON))
         elif name == "ilt_solid":
@@ -280,7 +283,7 @@ def assemble_residual(b, u, residual, jacobian, bcs):
     return b.norm()
 
 
-def newton(u, residual, jacobian, bcs, ksp, tolerance=1e-8, max_iterations=30):
+def newton(u, residual, jacobian, bcs, ksp, null_space=None, verbose=True, tolerance=1e-8, max_iterations=30):
     """Solve residual(u) = 0 with Newton's method and a backtracking line search.
 
     Returns the number of iterations, or None if the iterations fail.
@@ -297,8 +300,8 @@ def newton(u, residual, jacobian, bcs, ksp, tolerance=1e-8, max_iterations=30):
         A.zeroEntries()
         fem_petsc.assemble_matrix(A, jacobian, bcs=bcs)
         A.assemble()
-        if iteration == 1 and NULL_SPACE[0] is not None:
-            A.setNearNullSpace(NULL_SPACE[0])
+        if iteration == 1 and null_space is not None:
+            A.setNearNullSpace(null_space)
         # J du = F(u); u <- u - alpha du, halving alpha until the residual decreases.
         ksp.solve(b, du.x.petsc_vec)
         if ksp.getConvergedReason() < 0:
@@ -312,7 +315,7 @@ def newton(u, residual, jacobian, bcs, ksp, tolerance=1e-8, max_iterations=30):
             if np.isfinite(new) and (new < norm or alpha < 1.0 / 32):
                 break
             alpha *= 0.5
-        if VERBOSE[0] and rank0:
+        if verbose and rank0:
             print("  Newton {:2d}: |R| = {:.3e} -> {:.3e} (step {:g}), linear solver {} iterations".format(
                 iteration, norm, new, alpha, ksp.getIterationNumber()), flush=True)
         if not np.isfinite(new):
@@ -323,10 +326,6 @@ def newton(u, residual, jacobian, bcs, ksp, tolerance=1e-8, max_iterations=30):
         if increment <= tolerance * max(u.x.petsc_vec.norm(), 1e-12) or norm <= 1e-9 * first:
             return iteration
     return None
-
-
-NULL_SPACE = [None]
-VERBOSE = [True]
 
 
 def main(argv=None):
@@ -385,7 +384,7 @@ def main(argv=None):
             lambda x, t=target: np.isclose(x[0], t[0]) & np.isclose(x[1], t[1]) & np.isclose(x[2], t[2]))
         bcs.append(fem.dirichletbc(fem.Function(collapsed), dofs, V.sub(component)))
 
-    NULL_SPACE[0] = rigid_body_modes(V)
+    null_space = rigid_body_modes(V) if arguments.linear_solver == "gamg" else None
     if comm.rank == 0:
         print("problem set up in {:.1f} s, {} dofs".format(
             time.time() - started, V.dofmap.index_map.size_global * 3), flush=True)
@@ -410,7 +409,7 @@ def main(argv=None):
         target = min(1.0, done + step)
         previous = u.x.array.copy()
         pressure.value = target * arguments.pressure
-        iterations = newton(u, residual_form, jacobian_form, bcs, ksp)
+        iterations = newton(u, residual_form, jacobian_form, bcs, ksp, null_space, verbose=not arguments.quiet)
         if iterations is None:
             u.x.array[:] = previous
             step *= 0.5

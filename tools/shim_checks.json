@@ -1,0 +1,264 @@
+{
+  "backend": "OpenCASCADE shim",
+  "models": {
+    "fig3B_fusiform": {
+      "solids": {
+        "aneurysm_fluid": {
+          "volume_mm3": 14572.780648729158,
+          "n_solids": 1
+        },
+        "intima_solid": {
+          "volume_mm3": 2182.1037408677294,
+          "n_solids": 1,
+          "outer_surface_distance_to_vessel_mm": [
+            0.49995577895642157,
+            0.5000107087750517
+          ]
+        },
+        "media_solid": {
+          "volume_mm3": 1389.8146143331774,
+          "n_solids": 1,
+          "outer_surface_distance_to_vessel_mm": [
+            0.799936302026542,
+            0.800014585044618
+          ]
+        },
+        "adventitia_solid": {
+          "volume_mm3": 3477.8397570652296,
+          "n_solids": 1,
+          "outer_surface_distance_to_vessel_mm": [
+            1.499918183213735,
+            1.5000159183604866
+          ]
+        }
+      },
+      "warnings": [],
+      "diagnostics": {
+        "vessel_0": {
+          "max_deviation_from_sections_mm": 6.9254584289524246e-09
+        },
+        "vessel_1": {
+          "max_deviation_from_sections_mm": 0.003921383628073372
+        },
+        "vessel_2": {
+          "max_deviation_from_sections_mm": 6.9254584289524246e-09
+        },
+        "aneurysm_fluid": {
+          "max_deviation_from_law_mm": 4.822463163378643e-05
+        },
+        "intima_solid_outer": {
+          "offset_distance_range_mm": [
+            0.4999710919797381,
+            0.5000079211480379
+          ]
+        },
+        "intima_solid": {
+          "normal_thickness_mm": 0.5
+        },
+        "media_solid_outer": {
+          "offset_distance_range_mm": [
+            0.79995844941726,
+            0.8000080483031891
+          ]
+        },
+        "media_solid": {
+          "normal_thickness_mm": 0.3
+        },
+        "adventitia_solid_outer": {
+          "offset_distance_range_mm": [
+            1.4999479133319802,
+            1.5000079308818042
+          ]
+        },
+        "adventitia_solid": {
+          "normal_thickness_mm": 0.7
+        }
+      },
+      "seconds": 1.1
+    },
+    "fig3C_saccular": {
+      "solids": {
+        "aneurysm_fluid": {
+          "volume_mm3": 14572.51792725551,
+          "n_solids": 1
+        },
+        "intima_solid": {
+          "volume_mm3": 2219.008401833624,
+          "n_solids": 1,
+          "outer_surface_distance_to_vessel_mm": [
+            0.4998735024572138,
+            0.5000422779882489
+          ]
+        },
+        "media_solid": {
+          "volume_mm3": 1413.7038450415591,
+          "n_solids": 1,
+          "outer_surface_distance_to_vessel_mm": [
+            0.7998509095778279,
+            0.8000308514182636
+          ]
+        },
+        "adventitia_solid": {
+          "volume_mm3": 3538.798251492007,
+          "n_solids": 1,
+          "outer_surface_distance_to_vessel_mm": [
+            1.4998059067365492,
+            1.5002281443460932
+          ]
+        }
+      },
+      "warnings": [],
+      "diagnostics": {
+        "vessel_0": {
+          "max_deviation_from_sections_mm": 6.9254584289524246e-09
+        },
+        "vessel_1": {
+          "max_deviation_from_sections_mm": 0.007929650896953078
+        },
+        "vessel_2": {
+          "max_deviation_from_sections_mm": 6.9254584289524246e-09
+        },
+        "aneurysm_fluid": {
+          "max_deviation_from_law_mm": 0.00019818965309426062
+        },
+        "intima_solid_outer": {
+          "offset_distance_range_mm": [
+            0.49990104316397105,
+            0.500044030719079
+          ]
+        },
+        "intima_solid": {
+          "normal_thickness_mm": 0.5
+        },
+        "media_solid_outer": {
+          "offset_distance_range_mm": [
+            0.7998767565464056,
+            0.8000276221578071
+          ]
+        },
+        "media_solid": {
+          "normal_thickness_mm": 0.3
+        },
+        "adventitia_solid_outer": {
+          "offset_distance_range_mm": [
+            1.4998235471543846,
+            1.5001392808379694
+          ]
+        },
+        "adventitia_solid": {
+          "normal_thickness_mm": 0.7
+        }
+      },
+      "seconds": 2.2
+    },
+    "fig3E_eccentric_thrombus": {
+      "solids": {
+        "aneurysm_fluid": {
+          "volume_mm3": 8984.768810496016,
+          "n_solids": 1
+        },
+        "ilt_solid": {
+          "volume_mm3": 5588.065651380823,
+          "n_solids": 1
+        },
+        "intima_solid": {
+          "volume_mm3": 2218.957421974118,
+          "n_solids": 1,
+          "outer_surface_distance_to_vessel_mm": [
+            0.49999114017342283,
+            0.5000319866249627
+          ]
+        },
+        "media_solid": {
+          "volume_mm3": 1413.6648258158634,
+          "n_solids": 1,
+          "outer_surface_distance_to_vessel_mm": [
+            0.7999878190592351,
+            0.8000333153162906
+          ]
+        },
+        "adventitia_solid": {
+          "volume_mm3": 3538.541756073553,
+          "n_solids": 1,
+          "outer_surface_distance_to_vessel_mm": [
+            1.499959134129044,
+            1.5000421073502366
+          ]
+        }
+      },
+      "warnings": [],
+      "diagnostics": {
+        "vessel_0": {
+          "max_deviation_from_sections_mm": 6.9254584289524246e-09
+        },
+        "vessel_1": {
+          "max_deviation_from_sections_mm": 0.001378440950630555
+        },
+        "vessel_2": {
+          "max_deviation_from_sections_mm": 0.0080307554797443
+        },
+        "vessel_3": {
+          "max_deviation_from_sections_mm": 0.0013784409506794049
+        },
+        "vessel_4": {
+          "max_deviation_from_sections_mm": 6.9254584289524246e-09
+        },
+        "lumen_thrombus": {
+          "max_deviation_from_sections_mm": 0.0028471697684482322
+        },
+        "vessel_surface": {
+          "max_deviation_from_law_mm": 8.553336996897087e-05
+        },
+        "aneurysm_fluid": {
+          "max_deviation_from_law_mm": 7.58036271379936e-05
+        },
+        "intima_solid_outer": {
+          "offset_distance_range_mm": [
+            0.499991184978156,
+            0.500032272536972
+          ]
+        },
+        "intima_solid": {
+          "normal_thickness_mm": 0.5
+        },
+        "media_solid_outer": {
+          "offset_distance_range_mm": [
+            0.7999909633981911,
+            0.8000327960878126
+          ]
+        },
+        "media_solid": {
+          "normal_thickness_mm": 0.3
+        },
+        "adventitia_solid_outer": {
+          "offset_distance_range_mm": [
+            1.4999640771261342,
+            1.5000338427509696
+          ]
+        },
+        "adventitia_solid": {
+          "normal_thickness_mm": 0.7
+        }
+      },
+      "seconds": 2.4
+    }
+  },
+  "manual_example_v1.1": {
+    "status": "rejected",
+    "message": "The cut 'wall' gives 2 separate solids instead of one: the boundaries cross or touch between sections",
+    "warnings": [
+      "The surface of 'outer' departs from its sections by up to 0.575 mm (tolerance 0.050 mm or 2% of the radius); reduce the section spacing",
+      "The surface of 'lumen' departs from its sections by up to 0.515 mm (tolerance 0.050 mm or 2% of the radius); reduce the section spacing",
+      "The volume of 'lumen_solid' differs by 1.2% from the value implied by its sections; inspect the surface"
+    ]
+  },
+  "manual_example_v1.2": {
+    "status": "built",
+    "n_solids": 1,
+    "thickness_range_mm": [
+      1.3100246815581855,
+      1.5000000010539256
+    ],
+    "warnings": []
+  }
+}

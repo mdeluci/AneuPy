@@ -32,7 +32,7 @@ Revision made in response to the peer review of the AneuPy article.
 - **Surfaces were not checked between sections.** Every lofted surface is now sampled and compared with the radii
   interpolated between its sections (error above 25% of the radius, warning above 0.05 mm and 2%). A surface that
   narrows far below its sections between them is rejected.
-- **Manual example.** Its sections are now 5 mm apart and its wall has a constant thickness, so the lumen stays
+- **Manual example.** Its sections are now 2.5 mm apart and its wall has a constant thickness, so the lumen stays
   inside the wall everywhere; the test checks the geometry and not only that a file is written.
 - **Continuous integration.** The lint step checked a folder that no longer existed, so the tests never ran. Lint
   now covers `src`, `tests`, `examples` and `tools`, and the job fails if a test fails or is skipped.
@@ -50,8 +50,12 @@ Revision made in response to the peer review of the AneuPy article.
   boundaries (`inlet`, `outlet`, `wall_end_1`, `wall_end_2`, interfaces `a__b`, `outer_wall`), and a report of
   settings, element quality, elements across each layer, layer thickness, chord error, inverted elements and
   conformity of every interface. `examples/mesh_gmsh.py` calls it.
-- `examples/solve_pressurized_wall.py`: linear-elastic solve of a pressurized wall on that mesh with scikit-fem,
-  verified against the Lamé solution of a layered cylinder.
+- `examples/solve_hyperelastic_fenicsx.py`: hyperelastic solve of a pressurized model with FEniCSx: HGO wall
+  layers (Weisbecker et al. 2012) with fibers in the tangent plane of the vessel surface, thrombus of Wang et al.
+  (2001), follower pressure on the lumen groups, load steps with Newton's method, XDMF output for ParaView, and a
+  neo-Hookean mode checked against the Lamé solution of a layered cylinder.
+- `examples/solve_pressurized_wall.py`: smaller linear-elastic check with scikit-fem, run by the tests against
+  the Lamé solution of a layered cylinder.
 - `examples/listings/`: the listings of the article, run as printed by the tests.
 - `export_solids` writes `solids.json` (solid names and measured diagnostics); `Domain.diagnostics` records the
   measured deviation from the sections and the law, and the layer thicknesses.
