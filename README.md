@@ -66,10 +66,11 @@ example in sensitivity analyses, parametric studies or the verification of solve
 | **Reproducibility** | Python API, JSON files and a command line; the article's listings, tables and figures are produced by scripts; continuous integration runs every test | [Tests](#tests) |
 
 <p align="center">
-  <img src="./figures/fig5_mesh_fenicsx.png" alt="Mesh and FEniCSx solution of an eccentric-thrombus aneurysm" width="800">
+  <img src="./figures/fig5_mesh_fenicsx.png" alt="Material regions, mesh and FEniCSx solution of an eccentric-thrombus aneurysm" width="800">
 </p>
-<p align="center"><sub>The model of an eccentric-thrombus aneurysm meshed with 3 elements across each wall layer (A, A') and
-solved with FEniCSx: displacement (B) and Cauchy stress magnitude (C) under 16 kPa.</sub></p>
+<p align="center"><sub>An aneurysm with an eccentric thrombus: material regions, one per solid (A), mesh with 3 prisms across
+each wall layer (A'), and the FEniCSx solution with hyperelastic wall layers and thrombus under 16 kPa: displacement
+magnitude (B) and Cauchy stress magnitude (C).</sub></p>
 
 > [!IMPORTANT]
 > **AneuPy is not a patient-specific modelling tool.** Circular sections keep the measured area but not the
