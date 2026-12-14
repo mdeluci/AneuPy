@@ -213,12 +213,23 @@ operations from its own tools.
 
 ### Sample data
 
-The files in `examples/data` illustrate the method; they are not the data of a patient.
+The files in `examples/data` illustrate the method; they are not the data of a patient. They were digitized
+from figures published in:
 
-| Example | Files | Source | Positions | Centerline | Scale factor |
-| --- | --- | --- | --- | --- | --- |
-| 1 | `centerline1.txt`, `Wall_Area.txt`, `Lumen_Area.txt` | SOURCE_1 | -0.1 to 81.4 | 111.9 mm | 1.38 mm per unit |
-| 2 | `centerline2.txt`, `Wall_Area2.txt`, `Lumen_Area2.txt` | SOURCE_2 | -49.8 to 94.6 | 238.0 mm | 1.65 mm per unit |
+- N. Kontopodis et al., Changes in geometric configuration and biomechanical parameters of a rapidly growing
+  abdominal aortic aneurysm may provide insight in aneurysms natural history and rupture risk, *Theoretical
+  Biology and Medical Modelling* 10 (2013) 67.
+- N. Kontopodis et al., Aneurysm intraluminal thrombus compressibility estimated in vivo using
+  electrocardiographically gated computed tomography: a feasibility study, *EJVES Extra* 26 (2013) 4–6.
+- Z. Gao et al., Gender differences of morphological and hemodynamic characteristics of abdominal aortic
+  aneurysm, *Biology of Sex Differences* 11 (2020) 41.
+
+The first column of each area table is a position along the vessel in the units of its source.
+
+| Example | Files | Positions | Centerline | Scale factor |
+| --- | --- | --- | --- | --- |
+| 1 | `centerline1.txt`, `Wall_Area.txt`, `Lumen_Area.txt` | -0.1 to 81.4 | 111.9 mm | 1.38 mm per unit |
+| 2 | `centerline2.txt`, `Wall_Area2.txt`, `Lumen_Area2.txt` | -49.8 to 94.6 | 238.0 mm | 1.65 mm per unit |
 
 Both use `abscissa = "scaled"`: the published positions do not cover the whole length of the centerline, so the
 measured profiles are stretched along it by the factors above. The models are therefore parametric
