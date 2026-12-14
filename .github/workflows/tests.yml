@@ -17,6 +17,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: System libraries for Gmsh
+        # The Gmsh wheel links to OpenGL and X11 libraries that the runner images do not include.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libglu1-mesa libxcursor1 libxft2 libxinerama1 libxrender1 libxi6
       - name: Install
         run: pip install -e .[test,mesh] "cadquery-ocp<8" ruff
       - name: Lint
