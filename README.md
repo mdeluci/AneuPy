@@ -9,14 +9,26 @@
 <p align="center">
   <a href="LICENSE.txt"><img src="https://img.shields.io/badge/license-GPLv3%2B-blue.svg" alt="License: GPL v3+"></a>
   <img src="https://img.shields.io/badge/SALOME-9.11-orange.svg" alt="SALOME 9.11">
-  <img src="https://img.shields.io/badge/python-3.6%2B-blue.svg" alt="Python 3.6+">
+  <img src="https://img.shields.io/badge/python-3.7%2B-blue.svg" alt="Python 3.7+">
+  <img src="https://img.shields.io/badge/mesh-Gmsh-green.svg" alt="Gmsh">
+  <img src="https://img.shields.io/badge/solver%20example-FEniCSx-purple.svg" alt="FEniCSx">
 </p>
 
 # AneuPy
 
 AneuPy generates parametric, simulation-ready geometries of abdominal aortic aneurysms (AAA) with the
-Python interface of the [SALOME platform](https://www.salome-platform.org/). The solids are intended for
-finite element analysis (FEA), computational fluid dynamics (CFD) and fluid-structure interaction (FSI) studies.
+Python interface of the [SALOME platform](https://www.salome-platform.org/), meshes them conformally with
+[Gmsh](https://gmsh.info/), and hands the meshes to a solver: the repository includes a hyperelastic,
+layer-specific model of a pressurized aneurysm solved with [FEniCSx](https://fenicsproject.org/). The solids are
+intended for finite element analysis (FEA), computational fluid dynamics (CFD) and fluid-structure interaction
+(FSI) studies.
+
+```text
+parameters or 1D descriptors ──► SALOME CAD solids ──► Gmsh mesh ──► solver ──► ParaView
+  (Python, JSON, CLI)            checked at run time    3 elements     FEniCSx      XDMF
+                                 STEP, IGES, BREP...    per layer,     example
+                                                        named groups
+```
 
 ## Contents
 
@@ -28,6 +40,7 @@ finite element analysis (FEA), computational fluid dynamics (CFD) and fluid-stru
 - [Image-derived parametric models](#image-derived-parametric-models)
 - [Output](#output)
 - [Meshing and simulation](#meshing-and-simulation)
+  - [Hyperelastic solve with FEniCSx](#hyperelastic-solve-with-fenicsx)
 - [Checks and limits](#checks-and-limits)
 - [Building your own pipeline](#building-your-own-pipeline)
 - [Repository layout](#repository-layout)
@@ -38,22 +51,25 @@ finite element analysis (FEA), computational fluid dynamics (CFD) and fluid-stru
 ## What AneuPy is for
 
 AneuPy builds families of geometries in which each morphological variable can be changed on its own, for
-example in sensitivity analyses, parametric studies or the verification of solvers. It offers:
+example in sensitivity analyses, parametric studies or the verification of solvers and constitutive models.
 
-- **Idealized models**: a straight reference axis, circular sections, equal necks and uniform wall layers, all
-  prescribed by parameters and not derived from any patient. See [Idealized models](#idealized-models).
-- **Image-derived parametric models**: a centerline and area profiles measured from images, reconstructed with
-  circular sections concentric to the centerline. See [Image-derived models](#image-derived-parametric-models).
+| Capability | What you get | Section |
+| --- | --- | --- |
+| **Idealized models** | Healthy aortas, fusiform and saccular aneurysms from a few parameters (or the descriptors beta, gamma, chi), with a C2-continuous sac law | [Idealized models](#idealized-models) |
+| **Multilayer wall** | Intima, media and adventitia as separate solids, each a normal offset of the vessel surface, so its thickness does not depend on asymmetry | [Idealized models](#idealized-models) |
+| **Intraluminal thrombus** | A separate solid sharing its surfaces with the fluid and the intima, ending inside the sac, optionally eccentric | [Parameters](#parameters) |
+| **Image-derived parametric models** | Curved models from a centerline and lumen and wall area profiles, with a smoothing filter of known cut-off | [Image-derived models](#image-derived-parametric-models) |
+| **Run-time checks** | Every surface, layer and cut is compared with its prescription; invalid geometry stops with an error before it reaches a mesher | [Checks and limits](#checks-and-limits) |
+| **CAD export** | STEP, IGES, BREP, STL and VTK, a SALOME study, and `solids.json` with the parameters and measured deviations | [Output](#output) |
+| **Conformal meshing** | `python -m aneupy mesh`: shared interfaces, a prescribed number of elements across every wall layer (3 by default, prisms or tetrahedra), one physical volume per solid and named boundaries | [Meshing and simulation](#meshing-and-simulation) |
+| **Solver integration** | A FEniCSx example that solves the pressurized aneurysm with anisotropic hyperelastic wall layers and a thrombus, writes XDMF for ParaView, and is verified against an exact solution | [Hyperelastic solve with FEniCSx](#hyperelastic-solve-with-fenicsx) |
+| **Reproducibility** | Python API, JSON files and a command line; the article's listings, tables and figures are produced by scripts; continuous integration runs every test | [Tests](#tests) |
 
-Both kinds of model can include:
-
-- A multilayer arterial wall (intima, media and adventitia in idealized models), each layer with its nominal
-  thickness measured along the surface normal.
-- An intraluminal thrombus (ILT) of prescribed thickness, as a separate solid, optionally eccentric.
-- Asymmetric sacs, by shifting the centre of the dilated section.
-- Automatic geometric checks that stop or warn before an invalid solid is produced, including between sections.
-- Export to STEP, IGES, STL, VTK and BREP, and a scripted path to a conformal Gmsh mesh with named regions and
-  boundaries (see [Meshing and simulation](#meshing-and-simulation)).
+<p align="center">
+  <img src="./figures/fig5_mesh_fenicsx.png" alt="Mesh and FEniCSx solution of an eccentric-thrombus aneurysm" width="800">
+</p>
+<p align="center"><sub>The model of an eccentric-thrombus aneurysm meshed with 3 elements across each wall layer (A, A') and
+solved with FEniCSx: displacement (B) and Cauchy stress magnitude (C) under 16 kPa.</sub></p>
 
 > [!IMPORTANT]
 > **AneuPy is not a patient-specific modelling tool.** Circular sections keep the measured area but not the
@@ -68,6 +84,9 @@ Both kinds of model can include:
   import layout of recent SALOME versions.
 - The layers of `aneupy` other than `aneupy.geometry` need only NumPy and SciPy. `pip install` requires
   Python 3.7 or later.
+- Optional, for meshing: Gmsh (`pip install -e .[mesh]`, which also installs scikit-fem for the small linear check).
+- Optional, for the hyperelastic example: FEniCSx, installed with conda
+  (`conda create -n aneupy-fenics -c conda-forge fenics-dolfinx mpich`).
 
 ## Quick start
 
@@ -81,6 +100,17 @@ export SALOME_ROOT_DIR=/path/to/SALOME-9.11.0
 `run_in_salome.sh` runs a script with SALOME's Python, so the GEOM module is available. Replace
 `/path/to/SALOME-9.11.0` with the folder where SALOME is installed. The generated solids are written to the
 output folder of the example and can be opened in SALOME or in any CAD or meshing tool.
+
+From geometry to a solved model (an aneurysm with an eccentric thrombus, meshed with 3 elements across each wall
+layer and solved with FEniCSx):
+
+```bash
+./run_in_salome.sh idealized_automatic.py params_idealized_thrombus.json        # CAD and solids.json
+python -m aneupy mesh output/idealized_automatic --size 2.0 --wall-size 1.0 --wall-elements tetra
+mpirun -n 8 python solve_hyperelastic_fenicsx.py output/idealized_automatic/mesh.npz --pressure 0.016
+```
+
+Open `output/idealized_automatic/fenicsx_hgo/solution.xdmf` in ParaView.
 
 ## Conventions
 
@@ -353,8 +383,10 @@ Cauchy stress, maximum principal and hoop stress, region, J) with a JSON summary
 
 ```bash
 conda create -n aneupy-fenics -c conda-forge fenics-dolfinx mpich
+cd examples
 python -m aneupy mesh output/idealized_automatic --size 2.0 --wall-size 1.0 --wall-elements tetra
-mpirun -n 8 python examples/solve_hyperelastic_fenicsx.py output/idealized_automatic/mesh.npz --pressure 0.016
+conda activate aneupy-fenics
+mpirun -n 8 python solve_hyperelastic_fenicsx.py output/idealized_automatic/mesh.npz --pressure 0.016
 ```
 
 For the model of the article's Fig. 3E (279,875 tetrahedra, 3 elements across each layer, linear elements), 16 kPa
@@ -419,7 +451,7 @@ AneuPy/
 │   ├── solve_pressurized_wall.py   Linear-elastic check of the mesh (scikit-fem, used by the tests)
 │   ├── listings/            The code listings of the article, run by the tests
 │   └── data/                Sample centerline and area files
-├── figures/             Figures used in this README
+├── figures/             Figures used in this README (from the article)
 ├── tools/
 │   ├── salome_shim/         OpenCASCADE implementation of GEOM operations, for tests
 │   ├── salome_checks.py     Main geometric checks, runnable in SALOME
