@@ -379,7 +379,9 @@ hyperelastic model. Each solid receives the material of its physical volume:
 The fibers lie in the tangent plane of the analytic vessel surface. A follower pressure acts on the lumen groups
 (`aneurysm_fluid__*`), the wall ends (`wall_end_1`, `wall_end_2`) slide in their planes, and the pressure is
 applied in load steps solved with Newton's method. Results are written as XDMF for ParaView (displacement,
-Cauchy stress, maximum principal and hoop stress, region, J) with a JSON summary. FEniCSx is installed with conda:
+Cauchy stress, maximum principal and hoop stress, region, J) with a JSON summary, and the two fiber directions of
+every wall cell in `fibers.xdmf` (`--fibers-only` writes them without solving; in ParaView, apply Cell Centers and then
+Glyph oriented by `fiber_family_1`). FEniCSx is installed with conda:
 
 ```bash
 conda create -n aneupy-fenics -c conda-forge fenics-dolfinx mpich

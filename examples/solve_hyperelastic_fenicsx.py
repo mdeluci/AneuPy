@@ -25,8 +25,9 @@ example ``conda create -n aneupy-fenics -c conda-forge fenics-dolfinx mpich``. E
     python solve_hyperelastic_fenicsx.py output/healthy/mesh.npz --material neo-hookean \\
         --pressure 0.0001 --steps 1 --lame
 
-Results are written as XDMF (displacement, Cauchy stress, maximum principal stress, hoop stress,
-region and J) for ParaView, with a JSON summary.
+Results are written as XDMF for ParaView: ``solution.xdmf`` (displacement, Cauchy stress, maximum
+principal stress, hoop stress, region and J), ``fibers.xdmf`` (the two fiber directions of every wall
+cell; ``--fibers-only`` writes it without solving) and a JSON summary.
 """
 import argparse
 import json
@@ -95,6 +96,8 @@ def parse_arguments(argv=None):
                         help="X Y of the vessel axis, for the hoop stress of non-idealized models")
     parser.add_argument("--output", default=None, help="output folder (default: next to the mesh)")
     parser.add_argument("--quiet", action="store_true", help="do not print the Newton iterations")
+    parser.add_argument("--fibers-only", action="store_true",
+                        help="write the fiber directions (fibers.xdmf) and stop, without solving")
     return parser.parse_args(argv)
 
 
@@ -173,6 +176,23 @@ def local_frames(centroids, model, axis_center):
     axial /= np.linalg.norm(axial, axis=1, keepdims=True)
     circumferential = np.cross(normal, axial)
     return normal, axial, circumferential
+
+
+def write_fibers(path, msh, scalar_space, vector_space, cell_region, fields, phi, circumferential, axial):
+    """Write the two fiber directions of every wall cell (zero in other cells) for ParaView."""
+    in_wall = (fields["k1"] > 0.0)[:, None]
+    functions = []
+    for name, sign in (("fiber_family_1", 1.0), ("fiber_family_2", -1.0)):
+        direction = (np.cos(phi) * circumferential + sign * np.sin(phi) * axial) * in_wall
+        function = cell_function(vector_space, direction)
+        function.name = name
+        functions.append(function)
+    region = cell_function(scalar_space, cell_region.astype(float))
+    region.name = "region"
+    with io.XDMFFile(msh.comm, path, "w") as xdmf:
+        xdmf.write_mesh(msh)
+        for function in functions + [region]:
+            xdmf.write_function(function)
 
 
 def cell_function(space, values):
@@ -350,6 +370,15 @@ def main(argv=None):
     if arguments.material == "neo-hookean":
         fibers = []
 
+    output = arguments.output or os.path.join(os.path.dirname(os.path.abspath(arguments.mesh)),
+                                              "fenicsx_" + arguments.material)
+    os.makedirs(output, exist_ok=True)
+    write_fibers(os.path.join(output, "fibers.xdmf"), msh, S0, V0, cell_region, fields, phi, circumferential, axial)
+    if arguments.fibers_only:
+        if comm.rank == 0:
+            print("fiber directions written to", os.path.join(output, "fibers.xdmf"))
+        return {"output": output}
+
     V = fem.functionspace(msh, ("Lagrange", arguments.degree, (3,)))
     u, v, w = fem.Function(V, name="displacement"), ufl.TestFunction(V), ufl.TrialFunction(V)
     F = ufl.variable(ufl.Identity(3) + ufl.grad(u))
@@ -446,9 +475,6 @@ def main(argv=None):
     region_f = cell_function(S0, cell_region.astype(float))
     region_f.name = "region"
 
-    output = arguments.output or os.path.join(os.path.dirname(os.path.abspath(arguments.mesh)),
-                                              "fenicsx_" + arguments.material)
-    os.makedirs(output, exist_ok=True)
     V1 = fem.functionspace(msh, ("Lagrange", 1, (3,)))
     u1 = fem.Function(V1, name="displacement")
     u1.interpolate(u)
