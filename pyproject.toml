@@ -47,6 +47,8 @@ ignore = ["UP030", "UP031", "UP032", "B904", "D107", "D203", "D213", "D413"]
 "tests/*" = ["D"]
 "tools/*" = ["D", "N"]
 "examples/*" = ["D100"]
+# continuum-mechanics notation (F, J, P, C_bar, ...)
+"examples/solve_hyperelastic_fenicsx.py" = ["D100", "N803", "N806"]
 "examples/listings/*" = ["D", "E402", "I001"]
 
 [tool.pytest.ini_options]
