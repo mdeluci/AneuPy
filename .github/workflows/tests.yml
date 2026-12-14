@@ -2,11 +2,16 @@ name: tests
 on: [push, pull_request]
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.12"]
+        include:
+          # oldest supported Python that setup-python still provides, and a current one
+          - os: ubuntu-24.04
+            python-version: "3.10"
+          - os: ubuntu-latest
+            python-version: "3.12"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -18,6 +23,8 @@ jobs:
         run: ruff check src tests examples tools
       - name: Tests (geometry on the OpenCASCADE shim, meshing with Gmsh, solving with scikit-fem)
         # The job fails if a test fails or is skipped, so that every test really runs.
+        shell: bash
         run: |
+          set -o pipefail
           pytest -ra | tee pytest.log
           ! grep -q "SKIPPED" pytest.log
